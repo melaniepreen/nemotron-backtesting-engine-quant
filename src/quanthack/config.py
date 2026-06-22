@@ -53,6 +53,8 @@ class Settings:
     data_zip: Path = ROOT_DIR / "pricer-output-2026-05-11_2026-06-10.zip"
     data_dir: Path = ROOT_DIR / "data" / "training"
     fx_pairs: list[str] = field(default_factory=list)
+    metals: list[str] = field(default_factory=list)
+    crypto: list[str] = field(default_factory=list)
     fallback_symbol: str = "EURCHF"
     defaults: dict[str, Any] = field(default_factory=dict)
     params: dict[str, Any] = field(default_factory=dict)
@@ -101,6 +103,8 @@ class Settings:
             data_zip=ROOT_DIR / os.getenv("DATA_ZIP", "pricer-output-2026-05-11_2026-06-10.zip"),
             data_dir=ROOT_DIR / os.getenv("DATA_DIR", "data/training"),
             fx_pairs=instruments.get("fx_pairs", []),
+            metals=instruments.get("metals", []),
+            crypto=instruments.get("crypto", []),
             fallback_symbol=instruments.get("fallback_symbol", "EURCHF"),
             defaults=defaults,
             params=params,

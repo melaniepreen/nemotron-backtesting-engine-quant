@@ -5,13 +5,18 @@ fx_pairs:
   - USDCHF
   - AUDUSD
   - USDCAD
-  - NZDUSD
-  - EURJPY
+  - EURCHF
+  - EURGBP
 
 metals:
   - XAUUSD
   - XAGUSD
 
-crypto: []
+crypto:
+  - BTCUSD
+  - ETHUSD
+  - SOLUSD
+  - XRPUSD
+  - BARUSD
 
 fallback_symbol: EURCHF
