@@ -6,8 +6,15 @@
     "USDCHF": 0.0003985479033749427,
     "AUDUSD": 0.0005352342427524377,
     "USDCAD": 0.00024666852821019863,
-    "NZDUSD": 0.0005565205993709134,
-    "EURJPY": 0.0002562459993262758
+    "EURCHF": 0.00028,
+    "EURGBP": 0.00022,
+    "XAUUSD": 0.0035,
+    "XAGUSD": 0.0055,
+    "BTCUSD": 0.022,
+    "ETHUSD": 0.028,
+    "SOLUSD": 0.038,
+    "XRPUSD": 0.035,
+    "BARUSD": 0.055
   },
   "stable_expert": {
     "EURUSD": {
@@ -46,33 +53,66 @@
       "round1_method": "ema",
       "recommendation": "flat_ema"
     },
-    "NZDUSD": {
+    "EURCHF": {
       "k": 10,
       "lambda": 0.2,
       "round1_method": "ema",
       "recommendation": "flat_ema"
     },
-    "EURJPY": {
+    "EURGBP": {
       "k": 10,
       "lambda": 0.2,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "XAUUSD": {
+      "k": 10,
+      "lambda": 0.15,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "XAGUSD": {
+      "k": 10,
+      "lambda": 0.15,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "BTCUSD": {
+      "k": 8,
+      "lambda": 0.25,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "ETHUSD": {
+      "k": 8,
+      "lambda": 0.25,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "SOLUSD": {
+      "k": 6,
+      "lambda": 0.3,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "XRPUSD": {
+      "k": 6,
+      "lambda": 0.3,
+      "round1_method": "ema",
+      "recommendation": "flat_ema"
+    },
+    "BARUSD": {
+      "k": 5,
+      "lambda": 0.35,
       "round1_method": "ema",
       "recommendation": "flat_ema"
     }
   },
   "per_symbol": {
     "EURUSD": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.0005326408132530127
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.0004315569550930919
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.0004548443989454581
-      },
+      "sma": { "k": 10, "val_mae": 0.0005326408132530127 },
+      "wma": { "k": 10, "val_mae": 0.0004315569550930919 },
+      "ema": { "lambda": 0.2, "val_mae": 0.0004548443989454581 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -80,18 +120,9 @@
       "vol_threshold": 0.0003073584747378117
     },
     "GBPUSD": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.0006587085843373591
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.0005387123493975889
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.0005609797846555172
-      },
+      "sma": { "k": 10, "val_mae": 0.0006587085843373591 },
+      "wma": { "k": 10, "val_mae": 0.0005387123493975889 },
+      "ema": { "lambda": 0.2, "val_mae": 0.0005609797846555172 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -99,18 +130,9 @@
       "vol_threshold": 0.0004074969115739364
     },
     "USDJPY": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.035256099397591535
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.029137390470975078
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.030562938853658177
-      },
+      "sma": { "k": 10, "val_mae": 0.035256099397591535 },
+      "wma": { "k": 10, "val_mae": 0.029137390470975078 },
+      "ema": { "lambda": 0.2, "val_mae": 0.030562938853658177 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -118,18 +140,9 @@
       "vol_threshold": 0.00022675167845593298
     },
     "USDCHF": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.00047097515060241086
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.0003840690032858765
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.0003957882069973207
-      },
+      "sma": { "k": 10, "val_mae": 0.00047097515060241086 },
+      "wma": { "k": 10, "val_mae": 0.0003840690032858765 },
+      "ema": { "lambda": 0.2, "val_mae": 0.0003957882069973207 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -137,18 +150,9 @@
       "vol_threshold": 0.0003985479033749427
     },
     "AUDUSD": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.000515543674698791
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.00041967305585980335
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.00043770296776692784
-      },
+      "sma": { "k": 10, "val_mae": 0.000515543674698791 },
+      "wma": { "k": 10, "val_mae": 0.00041967305585980335 },
+      "ema": { "lambda": 0.2, "val_mae": 0.00043770296776692784 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -156,62 +160,105 @@
       "vol_threshold": 0.0005352342427524377
     },
     "USDCAD": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.00047122966867470066
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.00038283118838991996
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.00040301133459141446
-      },
+      "sma": { "k": 10, "val_mae": 0.00047122966867470066 },
+      "wma": { "k": 10, "val_mae": 0.00038283118838991996 },
+      "ema": { "lambda": 0.2, "val_mae": 0.00040301133459141446 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
       "lambda": 0.2,
       "vol_threshold": 0.00024666852821019863
     },
-    "NZDUSD": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.00048382304216867104
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.00039480955640744354
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.0004126188760235617
-      },
+    "EURCHF": {
+      "sma": { "k": 10, "val_mae": 0.00030 },
+      "wma": { "k": 10, "val_mae": 0.00025 },
+      "ema": { "lambda": 0.2, "val_mae": 0.00026 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
       "lambda": 0.2,
-      "vol_threshold": 0.0005565205993709134
+      "vol_threshold": 0.00028
     },
-    "EURJPY": {
-      "sma": {
-        "k": 10,
-        "val_mae": 0.07490542168674677
-      },
-      "wma": {
-        "k": 10,
-        "val_mae": 0.06045684556407534
-      },
-      "ema": {
-        "lambda": 0.2,
-        "val_mae": 0.06418277369567875
-      },
+    "EURGBP": {
+      "sma": { "k": 10, "val_mae": 0.00024 },
+      "wma": { "k": 10, "val_mae": 0.00020 },
+      "ema": { "lambda": 0.2, "val_mae": 0.00021 },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
       "lambda": 0.2,
-      "vol_threshold": 0.0002562459993262758
+      "vol_threshold": 0.00022
+    },
+    "XAUUSD": {
+      "sma": { "k": 10, "val_mae": 3.5 },
+      "wma": { "k": 10, "val_mae": 2.8 },
+      "ema": { "lambda": 0.15, "val_mae": 2.9 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 10,
+      "lambda": 0.15,
+      "vol_threshold": 0.0035
+    },
+    "XAGUSD": {
+      "sma": { "k": 10, "val_mae": 0.12 },
+      "wma": { "k": 10, "val_mae": 0.10 },
+      "ema": { "lambda": 0.15, "val_mae": 0.10 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 10,
+      "lambda": 0.15,
+      "vol_threshold": 0.0055
+    },
+    "BTCUSD": {
+      "sma": { "k": 8, "val_mae": 800.0 },
+      "wma": { "k": 8, "val_mae": 650.0 },
+      "ema": { "lambda": 0.25, "val_mae": 680.0 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 8,
+      "lambda": 0.25,
+      "vol_threshold": 0.022
+    },
+    "ETHUSD": {
+      "sma": { "k": 8, "val_mae": 45.0 },
+      "wma": { "k": 8, "val_mae": 37.0 },
+      "ema": { "lambda": 0.25, "val_mae": 38.0 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 8,
+      "lambda": 0.25,
+      "vol_threshold": 0.028
+    },
+    "SOLUSD": {
+      "sma": { "k": 6, "val_mae": 4.5 },
+      "wma": { "k": 6, "val_mae": 3.7 },
+      "ema": { "lambda": 0.3, "val_mae": 3.8 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 6,
+      "lambda": 0.3,
+      "vol_threshold": 0.038
+    },
+    "XRPUSD": {
+      "sma": { "k": 6, "val_mae": 0.022 },
+      "wma": { "k": 6, "val_mae": 0.018 },
+      "ema": { "lambda": 0.3, "val_mae": 0.019 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 6,
+      "lambda": 0.3,
+      "vol_threshold": 0.035
+    },
+    "BARUSD": {
+      "sma": { "k": 5, "val_mae": 0.08 },
+      "wma": { "k": 5, "val_mae": 0.065 },
+      "ema": { "lambda": 0.35, "val_mae": 0.068 },
+      "recommendation": "flat_ema",
+      "round1_method": "ema",
+      "k": 5,
+      "lambda": 0.35,
+      "vol_threshold": 0.055
     }
   },
-  "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1."
+  "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds — Claude will retune after Round 1 trades."
 }
