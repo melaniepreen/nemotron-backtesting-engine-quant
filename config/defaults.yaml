@@ -1,0 +1,23 @@
+bar_interval_minutes: 15
+vol_window: 20
+atr_period: 14
+ema_short: 12
+ema_long: 26
+vol_percentile: 70
+
+sma_k_default: 20
+ema_lambda_grid: [0.05, 0.10, 0.15, 0.20]
+
+round_methods:
+  1: sma
+  2: wma
+  3: ema
+
+magic_number: 20260621
+order_deviation: 10
+
+circuit_breaker:
+  starting_equity: 1000000
+  max_drawdown_usd: 100000
+  fallback_leverage: 5
+  fallback_lot: 0.01

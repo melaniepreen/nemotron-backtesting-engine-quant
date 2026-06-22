@@ -1,0 +1,40 @@
+# Secrets / credentials
+.env
+*.env
+secrets/
+mt5_credentials.*
+
+# Sponsor API keys
+.anthropic_key
+.logfire_token
+.nemotron_key
+
+# MT5 local files
+*.ini
+terminal64.exe
+MQL5/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+
+# Logs / local data
+*.log
+debug-*.log
+data/raw/
+data/training/
+data/cache/
+*.parquet
+*.zip
+
+# Strategy doc with filled credentials
+quanthack_strategy_spec.md
+
+# IDE
+.cursor/
+.vscode/

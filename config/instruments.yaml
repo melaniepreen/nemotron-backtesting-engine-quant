@@ -1,0 +1,17 @@
+fx_pairs:
+  - EURUSD
+  - GBPUSD
+  - USDJPY
+  - USDCHF
+  - AUDUSD
+  - USDCAD
+  - NZDUSD
+  - EURJPY
+
+metals:
+  - XAUUSD
+  - XAGUSD
+
+crypto: []
+
+fallback_symbol: EURCHF
