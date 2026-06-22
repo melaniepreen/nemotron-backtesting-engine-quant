@@ -1,5 +1,6 @@
 # Secrets / credentials
 .env
+.env.example
 *.env
 secrets/
 mt5_credentials.*
@@ -31,9 +32,6 @@ data/training/
 data/cache/
 *.parquet
 *.zip
-
-# Strategy doc with filled credentials
-quanthack_strategy_spec.md
 
 # IDE
 .cursor/
