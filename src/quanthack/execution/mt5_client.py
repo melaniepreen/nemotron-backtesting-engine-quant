@@ -54,7 +54,13 @@ class MT5Client:
         if not all_symbols:
             return
         names = [s.name for s in all_symbols]
-        for base in self.settings.fx_pairs + [self.settings.fallback_symbol]:
+        tradeable = (
+            self.settings.fx_pairs
+            + self.settings.metals
+            + self.settings.crypto
+            + [self.settings.fallback_symbol]
+        )
+        for base in tradeable:
             if base in names:
                 self._symbol_map[base] = base
                 continue
@@ -85,6 +91,26 @@ class MT5Client:
         if info is None:
             raise RuntimeError("Could not fetch account info")
         return float(info.equity)
+
+    def closed_pnl(self, since_ts: float) -> dict[str, float]:
+        """Realized profit per base symbol from closed deals since `since_ts`.
+
+        Used at round-end to compute realized edge for Kelly sizing. Returns an
+        empty dict if MT5 is unavailable so callers degrade gracefully.
+        """
+        if mt5 is None:
+            return {}
+        from datetime import datetime, timezone
+
+        deals = mt5.history_deals_get(datetime.fromtimestamp(since_ts, tz=timezone.utc), datetime.now(timezone.utc))
+        if not deals:
+            return {}
+        reverse_map = {v: k for k, v in self._symbol_map.items()}
+        pnl: dict[str, float] = {}
+        for d in deals:
+            base = reverse_map.get(d.symbol, d.symbol)
+            pnl[base] = pnl.get(base, 0.0) + float(d.profit)
+        return pnl
 
     def get_tick(self, symbol: str) -> tuple[float, float]:
         broker_symbol = self.normalize_symbol(symbol)

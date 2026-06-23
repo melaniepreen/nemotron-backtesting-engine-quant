@@ -21,3 +21,20 @@ circuit_breaker:
   max_drawdown_usd: 100000
   fallback_leverage: 5
   fallback_lot: 0.01
+
+# Sizing/Risk node — "reefing, sea room, heave-to" (Trading in Two Waters)
+sizing:
+  kelly_fraction: 0.5            # half-Kelly: tempers short-term + estimation risk
+  baseline_risk_fraction: 0.01   # equity fraction at risk that maps to default_lot
+  max_lot_multiple: 5.0          # cap final size at 5x default_lot
+  min_edge: 0.0                  # require positive full-Kelly edge, else heave-to
+  min_confidence: 0.55           # regime confidence band; below => heave-to (anti-whipsaw)
+  prior_win_prob: 0.5            # shrinkage prior (no assumed edge)
+  prior_strength: 20             # pseudo-count; higher => more shrinkage (estimation risk)
+  reef_floor: 0.2                # never reef below 20% of base size
+  storm_vol_multiple: 4.0        # vol > 4x target => heave-to (storm)
+  per_round_drawdown_fraction: 0.04  # stop opening risk after 4% intra-round drawdown
+  stop_out_pct: 0.30             # broker margin stop-out level
+  target_vol:                    # per-regime target rolling vol (reefing reference)
+    stable: 0.0008
+    volatile: 0.004

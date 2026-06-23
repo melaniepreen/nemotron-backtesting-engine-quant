@@ -14,6 +14,7 @@ from quanthack.config import Settings, configure_logfire
 from quanthack.data.features import add_features
 from quanthack.execution.mt5_client import MT5Client
 from quanthack.risk.circuit_breaker import CircuitBreaker
+from quanthack.risk.sizing import SizingInputs, SizingRiskNode
 from quanthack.schemas import OrderIntent, RegimeFeatures, TradeResult
 
 logger = logging.getLogger(__name__)
@@ -27,8 +28,16 @@ class TradingPipeline:
         self.regime_classifier = build_regime_classifier(settings, use_nemotron=use_nemotron)
         self.stable_expert = StableExpert(settings)
         self.volatile_expert = VolatileExpert(settings)
+        self.sizing_node = SizingRiskNode(settings)
         self.circuit_breaker = CircuitBreaker(settings)
         self.trade_log: list[dict[str, Any]] = []
+        # Per-round high-water mark for the drawdown budget (resets each round).
+        self.round_high_water: float = settings.starting_equity
+
+    def start_new_round(self, equity: float | None = None) -> None:
+        """Reset per-round risk state (competition metrics reset 10PM daily)."""
+        self.round_high_water = equity or self.settings.starting_equity
+        logger.info("New round: reset high-water mark to %.2f", self.round_high_water)
 
     def connect(self) -> None:
         self.mt5.initialize()
@@ -68,6 +77,7 @@ class TradingPipeline:
     ) -> TradeResult | None:
         round_num = round_num or self.settings.competition_round
         equity = self.mt5.get_equity()
+        self.round_high_water = max(self.round_high_water, equity)
         self.circuit_breaker.check(equity)
 
         try:
@@ -131,6 +141,33 @@ class TradingPipeline:
         if order is None:
             logger.info("No signal for %s", symbol)
             return None
+
+        # Stage 1.5 — sizing/risk node (skip when the circuit breaker fallback
+        # is driving; that path is already capital-preservation mode).
+        if not self.circuit_breaker.is_active():
+            sl_distance = abs((order.entry_price or 0.0) - order.stop_loss)
+            sizing_inputs = SizingInputs(
+                symbol=symbol,
+                regime=regime_decision.regime,
+                confidence=regime_decision.confidence,
+                rolling_vol=features.rolling_vol,
+                entry=order.entry_price or 0.0,
+                sl_distance=sl_distance,
+                equity=equity,
+                round_high_water=self.round_high_water,
+            )
+            try:
+                import logfire
+
+                with logfire.span("Stage1_5_sizing", instrument=symbol, regime=regime_decision.regime, round=round_num):
+                    sizing = self.sizing_node.decide(order, sizing_inputs)
+            except ImportError:
+                sizing = self.sizing_node.decide(order, sizing_inputs)
+
+            if sizing.action == "heave_to":
+                logger.info("Heave-to for %s: %s", symbol, sizing.reason)
+                return None
+            order.size = sizing.size
 
         effective_dry_run = dry_run or not self.settings.live_trading
         result = self.mt5.submit_order(order, dry_run=effective_dry_run)

@@ -21,17 +21,27 @@ A regime-routed multi-agent trading system:
           │ TG(TCN/Transf.) │   │ SMA→WMA→EMA     │
           │ (crypto, mostly)│   │ (FX, mostly)    │
           └─────────┬──────┘   └──────┬─────────┘
-                    │                  │
+                    │ direction only   │
                     └────────┬─────────┘
                              ▼
+                ┌────────────────────────────┐
+                │  Stage 1.5 — Sizing/Risk    │
+                │  • Fractional Kelly (edge)  │
+                │  • Reefing (vol scaling)    │
+                │  • Lee shore (margin head)  │
+                │  • Heave-to (no trade) ─────┼──► stand aside
+                └────────────┬───────────────┘
+                             ▼ survivable size
                     OrderIntent (Pydantic)
                              ▼
                   Logfire (trace + validate)
                              ▼
-              Claude API (round-end report)
+              Claude API (round-end report + "my edge")
                              ▼
               Nemotron (re-tune regime thresholds,
                          EMA λ, GNN window size)
+                             ▼
+              Edge stats → next round's Kelly fraction
 ```
 
 Routing is **per-instrument, per-cycle** — not a one-time assignment. An FX pair can flip to the volatile expert during a news event, and vice versa.
@@ -85,6 +95,38 @@ Direction (undirected vs left-to-right) is a hyperparameter — paper found both
 
 ---
 
+## 3.5 Stage 1.5 — Sizing/Risk Node (The Missing Piece)
+
+**Source story:** *Trading in Two Waters* — "in calm water you optimize for return; in rough water you optimize for survival." The experts decide *what/which direction*; this node decides *how much*, or whether to trade at all. It is the reefing, sea-room, and heave-to half of the voyage.
+
+**Sources for the math:** Ziemba & MacLean, *Using the Kelly Criterion for Investing* (2011); Lillo, Mazzarisi & Tsaknaki, *Tackling estimation risk in Kelly investing using options* (2025); Chopra & Ziemba (1993) on estimation error.
+
+**Where it sits:** between each expert's directional signal and `OrderIntent`. Implemented in `src/quanthack/risk/sizing.py` as `SizingRiskNode`, wired in `pipeline.py` as the `Stage1_5_sizing` span.
+
+### What it does
+
+1. **Fractional Kelly sizing.** For a stop/target trade the payoff ratio `B = RR_RATIO` and the bet fraction is the Kelly log-optimal `f* = p − q/B`. We bet **half-Kelly** (`kelly_fraction: 0.5`) by default — full Kelly is "the most risky utility one should ever consider" and is growth-security dominated above `f*`.
+
+2. **Estimation-risk handling (this is the key adaptation).** Kelly is dominated by error in the *mean/edge*, not variance (Chopra–Ziemba: errors in means matter ~20× more; ~100× for log investors). So we:
+   - Shrink the win-probability `p` toward a conservative prior (`prior_win_prob: 0.5`) with a pseudo-count (`prior_strength: 20`). Low-sample edges cannot drive large bets.
+   - Bet only a fraction of Kelly. This is the practical analogue of the options paper's robust "convex combination of two Kelly portfolios" — we cannot literally buy a European option on the MT5 spot instruments, so we approximate its estimation-risk robustness via shrinkage + fractional Kelly. (See honest caveat in Section 13.)
+
+3. **Reefing (volatility scaling).** Size is multiplied by `min(1, target_vol / rolling_vol)`, floored at `reef_floor`. When the sea gets violent, cut sail.
+
+4. **Lee shore (margin headroom).** If the stop distance × leverage approaches the `stop_out_pct` (0.30) margin stop-out, size is shrunk so the *stop* fires before a margin liquidation.
+
+5. **Heave-to (no trade).** Returns `action="heave_to"` (no order) when: no Kelly edge (`f* ≤ 0`), regime confidence below `min_confidence` (anti-whipsaw band at the volatile/stable boundary), a storm (`rolling_vol > storm_vol_multiple × target`), or the per-round drawdown budget is exhausted.
+
+### Per-round reset (competition rule)
+
+Sharpe, Max Drawdown, and Risk Discipline reset at **10PM daily** at the start of each round (we are on round 2 of 5). The node tracks a **per-round high-water mark** and stops opening new risk once intra-round drawdown exceeds `per_round_drawdown_fraction` (4%). `run_live.py` detects the 10PM rollover, runs the round-end report for the finished round, and calls `pipeline.start_new_round()` to reset the high-water mark.
+
+### Config
+
+All knobs live under `sizing:` in `config/defaults.yaml`. Per-(symbol, regime) realized edge lives in `config/params.json` under `edge_stats`, refreshed each round-end.
+
+---
+
 ## 4. Stage 2 — Stable Expert (FX-leaning)
 
 **Source:** Hyndman, "Moving Averages" (2009).
@@ -132,9 +174,14 @@ OrderIntent + execution result
             - Stage 0 volatility percentile thresholds
             - Stage 2 λ per pair
             - Stage 1 GNN window size m (if latency issues observed)
+        → Edge stats (NEW): per-(symbol, regime) realized win-rate with
+          shrinkage → config/params.json `edge_stats` → next round's
+          Stage 1.5 Kelly fraction
 ```
 
 **Claude API call (per round-end report):** Summarize the round's trades, flagged anomalies, win/loss by regime, and realized Sharpe/drawdown — feed this structured summary (not raw logs) into Nemotron's next-round tuning prompt. Keep this a single, schema-constrained JSON output so Nemotron's input is deterministic.
+
+**"Find my edge" (NEW):** `find_edge()` ranks every (symbol, regime) by its shrunk fractional-Kelly edge and surfaces the top combos as `my_edge` in the summary. This answers "where am I actually winning?" and is the input that most improves Kelly sizing next round. Realized P&L is pulled from MT5 closed-deal history (`MT5Client.closed_pnl`) at round-end; without it, edge cannot be computed (see Section 13).
 
 ---
 
@@ -353,3 +400,15 @@ data/training/
 - No backtest dataset confirmed for crypto — volatile expert launches with conservative defaults.
 - GNN model choice should remain A/B (TCN vs Transformer backbone) until backtest data picks a winner — don't hardcode one.
 - SMA→WMA→EMA round escalation is a design choice, not a paper-derived recommendation — validate it beats flat EMA before relying on it.
+
+### Honest caveats on the Stage 1.5 Kelly sizing node
+
+- **The options paper's exact mechanism is NOT implemented, and cannot be here.** Lillo–Mazzarisi–Tsaknaki (2025) achieve estimation-risk robustness by adding a *European option* to the asset set and taking a convex combination of two Kelly portfolios. We trade FX/metals/crypto **spot** through MT5 — there is no option instrument in scope, so we cannot reproduce their construction literally. What we *did* take from the paper is its conclusion: Kelly is fragile to edge mis-estimation, so we robustify with (a) win-probability **shrinkage** toward a prior and (b) **fractional (half) Kelly**. That is a faithful adaptation of the principle, not the paper's specific option overlay. Calling it "the options method" would be dishonest; calling it "estimation-risk-robust fractional Kelly" is accurate.
+
+- **Does Nemotron re-tuning the regime threshold help the Kelly estimation risk? Only indirectly, and it is NOT the main lever.** Kelly's dominant estimation error is in the **edge** (win probability / mean), not in the regime threshold (Chopra–Ziemba: mean errors dominate ~20:1, ~100:1 for log investors). Re-tuning the vol threshold changes *which expert fires*, which improves the *purity* of the regime the edge is estimated within — a second-order benefit. The first-order lever for Kelly is feeding **accurate realized per-(symbol, regime) win-rate and payoff** back into the edge estimate (the new `edge_stats` loop) and keeping the bet fractional. So: useful, but do not expect threshold re-tuning alone to fix Kelly sizing.
+
+- **Edge requires realized P&L, which needs MT5 deal history.** The in-memory trade log only records order *acceptance*, not *outcome*. `closed_pnl()` reads MT5 closed-deal profit at round-end; it returns **per-symbol aggregate** P&L, so we attribute the symbol's net sign to its trades — an approximation. Per-order outcome attribution (matching each close to its open) would be more accurate and is a future improvement.
+
+- **Default sizing can hit the 5× lot cap on confidence alone** when no `edge_stats` exist yet (early rounds). This is intentional but aggressive; lower `max_lot_multiple` or raise `prior_strength` in `config/defaults.yaml` if you want a more conservative Round 2.
+
+- **Lot sizing is broker-agnostic and relative**, not a precise dollar-risk calc — `default_lot` is treated as the bet at `baseline_risk_fraction` of equity, scaled by the Kelly multiple. Precise dollar sizing would require per-symbol contract/pip-value specs from MT5.

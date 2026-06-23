@@ -52,3 +52,24 @@ class TradeResult(BaseModel):
     retcode: int
     comment: str = ""
     order_intent: OrderIntent | None = None
+
+
+class EdgeStats(BaseModel):
+    """Realized per-(symbol, regime) edge used to estimate the Kelly fraction."""
+
+    symbol: str
+    regime: Literal["volatile", "stable"]
+    win_prob: float = Field(ge=0.0, le=1.0)
+    payoff_ratio: float = Field(gt=0.0)
+    samples: int = Field(ge=0)
+
+
+class SizingDecision(BaseModel):
+    """Output of the sizing/risk node — either a survivable size or heave-to."""
+
+    action: Literal["trade", "heave_to"]
+    size: float = Field(ge=0.0)
+    kelly_fraction: float
+    risk_fraction: float
+    reason: str = ""
+    diagnostics: dict = Field(default_factory=dict)

@@ -8,8 +8,19 @@ import json
 import logging
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
+
+# Competition metrics reset at 10PM each day (start of each elimination round).
+ROUND_RESET_HOUR = 22
+
+
+def round_anchor(now: datetime) -> datetime:
+    """Most recent 10PM boundary — identifies which round `now` belongs to."""
+    anchor = now.replace(hour=ROUND_RESET_HOUR, minute=0, second=0, microsecond=0)
+    if now < anchor:
+        anchor -= timedelta(days=1)
+    return anchor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -39,7 +50,30 @@ def save_trade_log(pipeline: TradingPipeline, settings: Settings) -> Path | None
     return path
 
 
-def run_round_end(trade_log_path: Path | None, settings: Settings) -> None:
+def _enrich_with_pnl(pipeline: TradingPipeline, trades: list[dict], since_ts: float) -> None:
+    """Merge realized per-symbol P&L from MT5 deal history into the trade log.
+
+    NOTE: MT5 deal history gives per-symbol aggregate profit, not per-order
+    outcome. We attribute the symbol's net sign to each of its trades, which is
+    an approximation good enough to estimate per-(symbol, regime) edge.
+    """
+    try:
+        pnl = pipeline.mt5.closed_pnl(since_ts)
+    except Exception as exc:
+        logging.warning("Could not fetch closed P&L: %s", exc)
+        return
+    for t in trades:
+        sym = t.get("symbol")
+        if sym in pnl:
+            t["profit"] = pnl[sym]
+
+
+def run_round_end(
+    pipeline: TradingPipeline,
+    trade_log_path: Path | None,
+    settings: Settings,
+    since_ts: float,
+) -> None:
     """Run Anthropic round-end feedback and update params.json."""
     trades: list[dict] = []
     if trade_log_path and trade_log_path.exists():
@@ -48,11 +82,15 @@ def run_round_end(trade_log_path: Path | None, settings: Settings) -> None:
     if not trades:
         logging.warning("Round-end skipped — no trades in log.")
         return
+    _enrich_with_pnl(pipeline, trades, since_ts)
     logging.info("Running round-end feedback for round %d...", settings.competition_round)
     updated = run_round_end_feedback(trades, settings.competition_round, settings)
     summary = updated.get("last_round_summary", {})
     print("\n=== Round-end summary ===")
     print(json.dumps(summary, indent=2))
+    if summary.get("my_edge"):
+        print("\n--- Your edge (top (symbol, regime) by Kelly edge) ---")
+        print(json.dumps(summary["my_edge"], indent=2))
     print("=========================\n")
 
 
@@ -94,13 +132,34 @@ def main() -> None:
                 print(f"{sym}: FAILED retcode={res.retcode} ({res.comment})")
 
     trade_log_path: Path | None = None
+    round_start_ts = time.time()
     try:
         if args.once:
             run_once()
         else:
             interval_sec = args.interval * 60
             logging.info("Starting loop every %d minutes on %s", args.interval, symbols)
+            current_anchor = round_anchor(datetime.now())
+            try:
+                pipeline.start_new_round(pipeline.mt5.get_equity())
+            except Exception:
+                pipeline.start_new_round()
             while True:
+                # 10PM rollover: close out the finished round, then reset risk state.
+                new_anchor = round_anchor(datetime.now())
+                if new_anchor != current_anchor:
+                    logging.info("Round rollover at %s — running round-end + reset", new_anchor)
+                    rolled_path = save_trade_log(pipeline, settings)
+                    if not args.no_round_end:
+                        run_round_end(pipeline, rolled_path, settings, round_start_ts)
+                    pipeline.trade_log.clear()
+                    try:
+                        pipeline.start_new_round(pipeline.mt5.get_equity())
+                    except Exception:
+                        pipeline.start_new_round()
+                    round_start_ts = time.time()
+                    current_anchor = new_anchor
+
                 run_once()
                 logging.info("Sleeping %d seconds until next cycle...", interval_sec)
                 time.sleep(interval_sec)
@@ -108,10 +167,10 @@ def main() -> None:
         logging.info("Stopped by user")
     finally:
         trade_log_path = save_trade_log(pipeline, settings)
+        # Run the round-end report while MT5 is still connected (needs deal history).
+        if not args.no_round_end and not args.once:
+            run_round_end(pipeline, trade_log_path, settings, round_start_ts)
         pipeline.disconnect()
-
-    if not args.no_round_end and not args.once:
-        run_round_end(trade_log_path, settings)
 
 
 if __name__ == "__main__":
