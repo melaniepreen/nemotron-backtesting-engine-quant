@@ -24,7 +24,12 @@ class VolatileExpert:
     def __init__(self, settings: Settings, backbone: str = "tcn", graph_window: int = 30):
         self.settings = settings
         self.backbone = backbone
-        self.graph_window = graph_window
+        self.default_graph_window = graph_window
+
+    def window_for(self, symbol: str) -> int:
+        """Per-symbol GNN window from params.json, retuned by round-end feedback."""
+        gnn = self.settings.params.get("gnn_window", {})
+        return int(gnn.get(symbol, self.default_graph_window))
 
     def _graph_density(self, closes: np.ndarray) -> float:
         if NaturalVG is None or len(closes) < 5:
@@ -37,11 +42,11 @@ class VolatileExpert:
             return 0.0
         return float(adj.sum() / (n * (n - 1)))
 
-    def _momentum_signal(self, bars: pd.DataFrame) -> float:
+    def _momentum_signal(self, bars: pd.DataFrame, window_size: int) -> float:
         closes = bars["close"].values
-        if len(closes) < self.graph_window:
+        if len(closes) < window_size:
             return 0.0
-        window = closes[-self.graph_window :]
+        window = closes[-window_size:]
         density = self._graph_density(window)
         ret = (window[-1] - window[0]) / window[0]
         # Combine graph connectivity with short momentum
@@ -59,10 +64,11 @@ class VolatileExpert:
         stop_level_points: int = 0,
         point: float = 0.00001,
     ) -> OrderIntent | None:
-        if len(bars) < self.graph_window + 5:
+        window_size = self.window_for(symbol)
+        if len(bars) < window_size + 5:
             return None
 
-        signal = self._momentum_signal(bars)
+        signal = self._momentum_signal(bars, window_size)
         if abs(signal) < 1e-6:
             return None
 
@@ -80,7 +86,7 @@ class VolatileExpert:
             entry=current,
             atr_value=atr_val,
             regime=regime,
-            model_used=f"TG({self.backbone.upper()})_m{self.graph_window}",
+            model_used=f"TG({self.backbone.upper()})_m{window_size}",
             round_num=round_num,
             settings=self.settings,
             stop_level_points=stop_level_points,

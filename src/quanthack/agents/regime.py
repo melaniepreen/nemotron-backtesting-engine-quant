@@ -6,8 +6,6 @@ import json
 import re
 from typing import Protocol
 
-import httpx
-
 from quanthack.config import Settings
 from quanthack.schemas import RegimeDecision, RegimeFeatures
 
@@ -89,6 +87,7 @@ class NemotronRegimeClassifier:
             return None
 
     def _classify_hosted(self, features: RegimeFeatures) -> RegimeDecision:
+        """Classify via an OpenAI-compatible endpoint (e.g. NVIDIA build.nvidia.com)."""
         url = self.settings.nemotron_base_url
         if not url:
             return self.fallback.classify(features)
@@ -98,10 +97,26 @@ class NemotronRegimeClassifier:
             trend_slope=features.trend_slope,
             atr=features.atr,
         )
-        with httpx.Client(timeout=60.0) as client:
-            resp = client.post(url, json={"prompt": prompt, "max_tokens": 64})
-            resp.raise_for_status()
-            text = resp.json().get("text", resp.text)
+        try:
+            from openai import OpenAI
+
+            client = OpenAI(
+                base_url=url,
+                api_key=self.settings.nemotron_api_key or "not-needed",
+                timeout=60.0,
+            )
+            resp = client.chat.completions.create(
+                model=self.settings.nemotron_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=0.2,
+                top_p=0.95,
+                max_tokens=512,
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+            text = resp.choices[0].message.content or ""
+        except Exception:
+            return self.fallback.classify(features)
+
         parsed = self._parse_json_response(text)
         if parsed is None:
             return self.fallback.classify(features)

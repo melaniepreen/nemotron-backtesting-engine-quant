@@ -37,8 +37,9 @@ class Settings:
     mt5_server: str | None = None
     logfire_token: str | None = None
     anthropic_api_key: str | None = None
-    nemotron_model: str = "nvidia/Minitron-4B-Base"
+    nemotron_model: str = "nvidia/nemotron-3-ultra-550b-a55b"
     nemotron_base_url: str | None = None
+    nemotron_api_key: str | None = None
     starting_equity: float = 1_000_000.0
     max_drawdown_usd: float = 100_000.0
     default_lot: float = 0.01
@@ -87,8 +88,9 @@ class Settings:
             mt5_server=os.getenv("MT5_SERVER"),
             logfire_token=os.getenv("LOGFIRE_TOKEN") or None,
             anthropic_api_key=os.getenv("ANTHROPIC_API_KEY") or None,
-            nemotron_model=os.getenv("NEMOTRON_MODEL", "nvidia/Minitron-4B-Base"),
+            nemotron_model=os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"),
             nemotron_base_url=os.getenv("NEMOTRON_BASE_URL") or None,
+            nemotron_api_key=os.getenv("NEMOTRON_API_KEY") or None,
             starting_equity=_env_float("STARTING_EQUITY", 1_000_000),
             max_drawdown_usd=_env_float("MAX_DRAWDOWN_USD", 100_000),
             default_lot=_env_float("DEFAULT_LOT", 0.01),

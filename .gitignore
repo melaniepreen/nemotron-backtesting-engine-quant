@@ -1,7 +1,7 @@
 # Secrets / credentials
 .env
-.env.example
 *.env
+!.env.example
 secrets/
 mt5_credentials.*
 

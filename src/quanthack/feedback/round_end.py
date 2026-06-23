@@ -88,7 +88,7 @@ def retune_from_summary(summary: dict[str, Any], current_params: dict[str, Any])
             updated["stable_expert"][symbol]["lambda"] = float(lam)
 
     for symbol, m in recs.get("gnn_window", {}).items():
-        updated.setdefault("gnn_window", {})[symbol] = int(m)
+        updated.setdefault("gnn_window", {})[symbol] = max(10, min(60, int(m)))
 
     return updated
 
