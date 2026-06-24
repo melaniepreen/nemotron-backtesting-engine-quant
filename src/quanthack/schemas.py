@@ -7,17 +7,13 @@ from typing import Literal, Optional
 from pydantic import BaseModel, Field, model_validator
 
 
-class RegimeFeatures(BaseModel):
+class MarketFeatures(BaseModel):
+    """Per-symbol features used for stops and the volatility stand-aside guard."""
+
     instrument: str
     rolling_vol: float
     trend_slope: float
     atr: float
-
-
-class RegimeDecision(BaseModel):
-    instrument: str
-    regime: Literal["volatile", "stable"]
-    confidence: float = Field(ge=0.0, le=1.0)
 
 
 class OrderIntent(BaseModel):
@@ -26,7 +22,7 @@ class OrderIntent(BaseModel):
     size: float = Field(gt=0)
     stop_loss: float = Field(gt=0)
     take_profit: Optional[float] = None
-    regime: Literal["volatile", "stable"]
+    regime: Literal["volatile", "stable"] = "stable"
     model_used: str
     round: int
     entry_price: Optional[float] = None
@@ -54,22 +50,11 @@ class TradeResult(BaseModel):
     order_intent: OrderIntent | None = None
 
 
-class EdgeStats(BaseModel):
-    """Realized per-(symbol, regime) edge used to estimate the Kelly fraction."""
-
-    symbol: str
-    regime: Literal["volatile", "stable"]
-    win_prob: float = Field(ge=0.0, le=1.0)
-    payoff_ratio: float = Field(gt=0.0)
-    samples: int = Field(ge=0)
-
-
 class SizingDecision(BaseModel):
-    """Output of the sizing/risk node — either a survivable size or heave-to."""
+    """Output of the sizing node — either a tradeable size or stand-aside."""
 
     action: Literal["trade", "heave_to"]
     size: float = Field(ge=0.0)
-    kelly_fraction: float
-    risk_fraction: float
+    risk_fraction: float = 0.0
     reason: str = ""
     diagnostics: dict = Field(default_factory=dict)

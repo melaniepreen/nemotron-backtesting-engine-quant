@@ -5,16 +5,12 @@ ema_short: 12
 ema_long: 26
 vol_percentile: 70
 
-sma_k_default: 20
-ema_lambda_grid: [0.05, 0.10, 0.15, 0.20]
-
-round_methods:
-  1: sma
-  2: wma
-  3: ema
+ema_lambda_default: 0.10        # used only if a symbol has no validated lambda
 
 magic_number: 20260621
-order_deviation: 10
+order_deviation: 10            # min slippage tolerance in points (floor)
+deviation_pct: 0.002          # also allow up to 0.2% of price — needed for high-priced
+                              # symbols like BTC where 10 points is only ~$0.01
 
 circuit_breaker:
   starting_equity: 1000000
@@ -22,20 +18,11 @@ circuit_breaker:
   fallback_leverage: 5
   fallback_lot: 0.01
 
-# Sizing/Risk node — "reefing, sea room, heave-to" (Trading in Two Waters)
+# Position sizing — simple fixed-fractional risk (no Kelly).
 sizing:
-  kelly_fraction: 0.5            # half-Kelly: tempers short-term + estimation risk
-  baseline_risk_fraction: 0.01   # equity fraction at risk that maps to default_lot
-  max_lot_multiple: 2.0          # hard cap: final size never exceeds 2x default_lot
-  min_edge: 0.0                  # require positive full-Kelly edge, else heave-to
-  min_confidence: 0.55           # anti-whipsaw gate only; confidence is NOT used as win-prob anymore
-  min_samples: 10                # need >=10 measured trades before trusting an edge
-  prior_win_prob: 0.5            # shrinkage prior (no assumed edge)
-  prior_strength: 20             # pseudo-count; higher => more shrinkage (estimation risk)
-  reef_floor: 0.2                # never reef below 20% of base size
-  storm_vol_multiple: 4.0        # vol > 4x target => heave-to (storm)
+  risk_fraction: 0.01            # fraction of equity risked per trade (informational)
+  reference_sl_pct: 0.004        # stop distance that maps to exactly default_lot
+  max_lot_multiple: 2.0          # never trade more than 2x default_lot
+  min_lot_multiple: 0.5          # never trade less than 0.5x default_lot
   per_round_drawdown_fraction: 0.04  # stop opening risk after 4% intra-round drawdown
-  stop_out_pct: 0.30             # broker margin stop-out level
-  target_vol:                    # per-regime target rolling vol (reefing reference)
-    stable: 0.0008
-    volatile: 0.004
+  storm_vol: 0.02                # stand aside when rolling vol blows past this

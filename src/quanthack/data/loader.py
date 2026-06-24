@@ -62,6 +62,69 @@ def extract_symbol_from_zip(
     return extracted
 
 
+def aggregate_ohlc_to_m15(bars: pd.DataFrame, interval_minutes: int = 15) -> pd.DataFrame:
+    """Resample finer OHLCV bars (e.g. M1) up to `interval_minutes` OHLCV bars.
+
+    Expects columns: time (datetime), open, high, low, close, volume.
+    """
+    df = bars.copy()
+    df["time"] = pd.to_datetime(df["time"], utc=True)
+    df = df.set_index("time").sort_index()
+    rule = f"{interval_minutes}min"
+    out = pd.DataFrame(
+        {
+            "open": df["open"].resample(rule).first(),
+            "high": df["high"].resample(rule).max(),
+            "low": df["low"].resample(rule).min(),
+            "close": df["close"].resample(rule).last(),
+            "volume": df.get("volume", pd.Series(0, index=df.index)).resample(rule).sum(),
+        }
+    ).dropna(subset=["close"])
+    return out.reset_index()
+
+
+def m15_history_path(history_dir: Path, symbol: str) -> Path:
+    return history_dir / f"{symbol}_m15.parquet"
+
+
+def write_m15_history(history_dir: Path, symbol: str, bars: pd.DataFrame) -> Path:
+    """Persist M15 OHLCV bars (cols: time, open, high, low, close, volume)."""
+    history_dir.mkdir(parents=True, exist_ok=True)
+    cols = ["time", "open", "high", "low", "close", "volume"]
+    out = bars[[c for c in cols if c in bars.columns]].copy()
+    out["time"] = pd.to_datetime(out["time"], utc=True)
+    out = out.dropna(subset=["close"]).drop_duplicates(subset=["time"]).sort_values("time")
+    path = m15_history_path(history_dir, symbol)
+    out.to_parquet(path, index=False)
+    return path
+
+
+def load_m15_history(
+    history_dir: Path,
+    symbol: str,
+    with_features: bool = True,
+    defaults: dict | None = None,
+) -> pd.DataFrame:
+    """Load a pre-aggregated M15 OHLCV parquet written by the import scripts."""
+    path = m15_history_path(history_dir, symbol)
+    if not path.exists():
+        raise FileNotFoundError(f"No M15 history for {symbol} at {path}")
+    bars = pd.read_parquet(path)
+    bars["time"] = pd.to_datetime(bars["time"], utc=True)
+    bars = bars.sort_values("time").reset_index(drop=True)
+    bars["symbol"] = symbol
+    if with_features:
+        cfg = defaults or {}
+        bars = add_features(
+            bars,
+            vol_window=cfg.get("vol_window", 20),
+            atr_period=cfg.get("atr_period", 14),
+            ema_short=cfg.get("ema_short", 12),
+            ema_long=cfg.get("ema_long", 26),
+        )
+    return bars
+
+
 def load_symbol_bars(
     data_dir: Path,
     symbol: str,

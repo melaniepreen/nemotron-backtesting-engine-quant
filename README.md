@@ -4,204 +4,195 @@
 
 **Scoring:** `Final Score = 70% × Return Rank + 15% × Drawdown Rank + 10% × Sharpe Rank + 5% × Risk Discipline`
 
+**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. One strategy (EMA), one sizing rule (fixed fraction), and a rigorous 4-stage validation gate. No black boxes, no Kelly, no LLM in the trading loop.
+
 ---
 
 ## 1. Architecture Overview
 
 ```
-MT5 historical bars (250 × 15-min per symbol)
-                │
-                ▼
-     ┌──────────────────────┐
-     │  Validated-Edge Gate │  ◄── config/params.json → "validated" key
-     │  skip if not proven  │      (written by run_pnl_backtest.py)
-     └──────────┬───────────┘
-                │ proven symbols only
-                ▼
-     ┌──────────────────────────────────┐
-     │  Deterministic Expert Routing    │
-     │  (no Nemotron/regime call for    │
-     │   validated symbols — rule is    │
-     │   fixed by the backtest result)  │
-     │                                  │
-     │  volatile rule ──► VolatileExpert│  momentum / visibility-graph
-     │  stable rule   ──► StableExpert  │  EMA / SMA / WMA
-     └──────────────────┬───────────────┘
-                        │ directional signal + ATR stops
-                        ▼
-          ┌─────────────────────────────┐
-          │  Stage 1.5 — Sizing/Risk    │
-          │  • Kelly (measured edge)    │
-          │  • Reefing (vol scaling)    │
-          │  • Lee shore (margin check) │
-          │  • Heave-to ────────────────┼──► stand aside
-          └─────────────┬───────────────┘
-                        │ survivable lot size
-                        ▼
-               OrderIntent (Pydantic)
-                        │
-                        ▼
-           MT5Client.submit_order()
-           (filling-mode auto-retry:
-            FOK → IOC → RETURN)
-                        │
-                        ▼
-         Logfire trace + trade_log.json
-                        │
-                 (at round-end / Ctrl+C)
-                        ▼
-          run_round_end_feedback()
-          • Claude claude-sonnet-4-5 report
-          • edge_stats (realized win-rate)
-          • find_edge() top Kelly combos
-          • gnn_window re-tune
-                        │
-                        ▼
-          params.json updated for next round
+                    OFFLINE — run before trading
+   ┌──────────────────────────────────────────────────────────┐
+   │  scripts/run_validation.py   (4-stage MCPT methodology)    │
+   │                                                            │
+   │   1. In-sample optimisation     grid-search EMA lambda     │
+   │   2. In-sample MCPT             p-value vs permuted data    │
+   │   3. Walk-forward test          rolling re-optimise + OOS   │
+   │   4. Walk-forward MCPT          p-value on unseen data      │
+   │                                                            │
+   │   PASS only if both p <= 0.05 AND walk-forward PF > 1       │
+   └─────────────────────────────┬──────────────────────────────┘
+                                 │ writes survivors
+                                 ▼
+                  config/params.json  "validated": { SYMBOL: {lambda} }
+                                 │
+   ════════════════════════════ │ ════════════════════════════
+                    LIVE — scripts/run_live.py
+                                 ▼
+              ┌──────────────────────────────┐
+              │  Validated-only gate         │  skip any symbol not proven
+              └───────────────┬──────────────┘
+                              ▼
+              ┌──────────────────────────────┐
+              │  EMA Expert                  │  buy if EMA > price, else sell
+              │  (lambda from validation)    │  (one-sided EMA, mean reversion)
+              └───────────────┬──────────────┘
+                              ▼ direction + ATR stops
+              ┌──────────────────────────────┐
+              │  Fixed-Fraction Sizer        │  risk a flat % of equity;
+              │  • size off stop distance    │  scale 0.5x–2x default_lot
+              │  • stand aside in a storm    │
+              │  • stand aside if round DD   ├──► stand aside
+              │    budget (4%) is blown      │
+              └───────────────┬──────────────┘
+                              ▼
+                    OrderIntent (Pydantic)
+                             ▼
+              MT5Client.submit_order  (FOK→IOC→RETURN retry,
+                                       no position stacking,
+                                       volume clamped to broker step)
+                              ▼
+                  Logfire trace + trade_log.json
+                              │
+                       (round-end / Ctrl+C)
+                              ▼
+              Claude claude-sonnet-4-5 round summary
+                              ▼
+              Circuit breaker: if equity < $900K → halt,
+              fall back to a tiny safe SMA on EURCHF
 ```
 
-**Key design shift (Jun 2026):** The system no longer routes every symbol through a Nemotron regime classifier every 15 minutes. Validated symbols are routed directly to their proven rule. Unvalidated symbols are skipped entirely. This change came after discovering the original system was losing money because the signal was never validated for profitability — only for forecast accuracy.
+**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, a visibility-graph "volatile expert", and Kelly sizing. It lost money because the signal was never validated for *profitability* — only for forecast accuracy — and Kelly amplified the estimation error of a non-existent edge. The system is now stripped to a single EMA rule that must survive a Monte Carlo permutation test before it is allowed to trade, sized with a flat, predictable fraction of equity.
 
 ---
 
-## 2. How the Validated-Edge Gate Works
+## 2. Getting Backtest Data (do this first)
 
-Before any live trading, run:
+The MT5 demo feed only holds ~2 weeks of M15 history per symbol — far too little to validate anything. So we import **3–5 years of deep history** from free sources into `data/history/{SYMBOL}_m15.parquet`, which the validator reads first (priority: imported history → MT5 live feed → competition training parquet).
+
+### Forex — HistData.com (free 1-minute data)
+
+HistData only serves **M1 / tick** data, as CSV zips organised by pair/year.
+
+**Manual (no extra dependency):**
+1. Go to https://www.histdata.com/download-free-forex-data/, pick **ASCII → 1-Minute Bar**, and download each FX pair for the years you want (2021–2026).
+2. Unzip them all into one folder (filenames look like `DAT_ASCII_EURUSD_M1_2023.csv`).
+3. Aggregate to M15 parquet:
 
 ```powershell
-$env:PYTHONUTF8=1; python scripts/run_pnl_backtest.py
+.\.venv\Scripts\python.exe scripts/import_histdata.py --input-dir "C:\path\to\histdata_csvs"
 ```
 
-This script:
-1. Pulls 6,000 M15 bars per symbol from MT5.
-2. Estimates round-trip cost from the live spread (`symbol_info.spread × point`) plus a commission buffer.
-3. Grid-searches SMA/WMA/EMA/momentum rules on the **train split (70%)**, selects the best by in-sample Sharpe.
-4. Reports **out-of-sample (30%)** metrics: return, win rate, profit factor, Sharpe, max drawdown.
-5. Marks a combo as **validated** only if OOS Sharpe > 0 AND profit factor > 1 after costs.
-6. Writes the survivors to `config/params.json` under `"validated"`.
+**Automatic (optional `histdatacom` package):**
 
-**Current validated set (Jun 24 2026 backtest on ~6000 M15 bars):**
-
-| Symbol | Rule | Win rate | Payoff | OOS Sharpe | OOS PF |
-|--------|------|---------|--------|-----------|--------|
-| USDCAD | momentum w=40 | 48% | 1.30 | 0.37 | 1.19 |
-| BTCUSD | EMA λ=0.05 | 38% | 1.72 | 0.16 | 1.06 |
-
-Everything else — EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, EURGBP, XAUUSD, XAGUSD, ETHUSD, SOLUSD, XRPUSD, BARUSD — was rejected. That is the honest result: most signals have no edge after costs.
-
-**Caveat:** Both validated edges are thin (Sharpe 0.16–0.37 on 23–34 OOS trades). They could be noise. Re-run the backtest periodically as MT5 history grows.
-
----
-
-## 3. Stage 0 — Regime Classification (Legacy / Optional)
-
-The original Nemotron-based regime classifier is still present but only fires in the **legacy path** (when no `validated` set exists in `params.json`). It classifies each symbol as `volatile` or `stable` using:
-
-- Rolling volatility (20-bar std-dev of returns)
-- Trend slope (short EMA − long EMA)
-- ATR
-
-With the validated-edge gate active, the regime classifier is bypassed for proven symbols — the backtest already determined which expert to use per symbol.
-
-To run with Nemotron explicitly:
 ```powershell
-python scripts/run_live.py --nemotron
+.\.venv\Scripts\python.exe -m pip install histdatacom
+.\.venv\Scripts\python.exe scripts/import_histdata.py --download --start 2021 --end 2026
 ```
-This adds ~$0.50–$2/day in NVIDIA API costs and is no longer needed for validated symbols.
+
+HistData M1 timestamps are US Eastern (EST, no DST); the importer converts them to UTC.
+
+### Crypto — ccxt (live exchange history)
+
+`ccxt` pulls 15-minute candles straight from an exchange (Binance by default; USDT pairs ≈ USD):
+
+```powershell
+.\.venv\Scripts\python.exe scripts/import_crypto_ccxt.py --years 4
+# one symbol:  --symbol BTCUSD      different venue:  --exchange kraken
+```
+
+This pages back through `fetch_ohlcv` and writes `data/history/{SYMBOL}_m15.parquet`. No API key needed. Tickers not listed on the exchange (e.g. `BARUSD`) are skipped with a warning.
+
+### Then validate against the deep history
+
+```powershell
+# --days 0 skips the shallow MT5 download and uses the imported cache
+.\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+```
 
 ---
 
-## 4. Stage 1 — Volatile Expert
+## 3. The Validation Engine (the most important part)
 
-`src/quanthack/agents/volatile_expert.py`
+`src/quanthack/backtest/mcpt.py` + `scripts/run_validation.py`
 
-Uses a visibility-graph momentum signal:
-1. Compute the **natural visibility graph** (`ts2vg.NaturalVG`) over the last `window` closes.
-2. Graph density (edge count / max edges) as a momentum amplifier.
-3. `signal = window_return × (0.5 + density)` — combines graph connectivity with short momentum.
-4. `signal > 0 → buy`, `signal < 0 → sell`.
+A strategy is only trusted if it survives **all four** stages, in order:
 
-Window size is per-symbol from `params.json["gnn_window"]`, retuned by round-end feedback (clamped to 10–60).
+| Stage | What it answers | Method |
+|------|------------------|--------|
+| 1. In-sample optimisation | What is the best EMA λ on history? | Grid-search λ ∈ {0.02 … 0.30}, pick highest profit factor |
+| 2. In-sample MCPT | Is that edge real, or curve-fit to noise? | Re-optimise on N shuffled copies of the data; p = fraction of shuffles that beat the real edge |
+| 3. Walk-forward test | Does it work on *unseen* data? | Re-optimise on a rolling window, trade the next window, repeat; measure OOS profit factor |
+| 4. Walk-forward MCPT | Is the OOS result significant? | Permute the unseen region, re-run the whole walk-forward N times, compute a p-value |
 
-**When it fires:** validated symbols where `"expert": "volatile"` in the validated set (currently USDCAD uses momentum w=40).
+**Pass criteria:** in-sample p ≤ 0.05 **AND** walk-forward p ≤ 0.05 **AND** walk-forward profit factor > 1.
+
+### Why permutation testing?
+
+Shuffling the bar-to-bar returns destroys serial structure while keeping the return distribution identical. A strategy with a genuine edge relies on that serial structure, so it should perform far worse on the shuffles. If the real edge isn't better than ~95% of random shuffles, it is noise and we refuse to trade it.
+
+### The strategy being tested
+
+A single one-sided EMA. Position is **long when the EMA sits above price, short when below** (mean reversion). The live `EMAExpert` uses exactly this rule, so the backtest and the live signal are identical — no drift between what was validated and what trades.
+
+### Running it
+
+```powershell
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py
+# Useful flags:
+#   --forex-only            FX pairs only
+#   --bars 20000            how many M15 bars to pull from MT5
+#   --train 2000 --step 250 walk-forward window sizes
+#   --insample-perm 200 --wf-perm 100   permutation counts
+#   --symbol EURUSD         one symbol
+#   --no-write              report only, don't touch params.json
+```
+
+Survivors (with their chosen λ) are written to `config/params.json` under `"validated"`. The live pipeline trades nothing else.
 
 ---
 
-## 5. Stage 2 — Stable Expert
+## 4. The EMA Expert
 
-`src/quanthack/agents/stable_expert.py`
+`src/quanthack/agents/stable_expert.py` (`EMAExpert`)
 
-Hyndman one-sided moving averages (forecasting only — no centred/two-sided MAs):
+```
+forecast = EMA(close, lambda)          # one-sided, uses only past + current bars
+side     = "buy" if forecast > price else "sell"
+```
 
-| Method | Formula |
-|--------|---------|
-| SMA | `ŷ = mean(y[t-k : t])` |
-| WMA | `ŷ = Σ aⱼ y[t-j]`, linearly front-loaded weights |
-| EMA | `ŷ = λ·yₜ + (1-λ)·ŷ_{t-1}` |
+λ per symbol comes from the validation result in `params.json`. If a symbol has no validated λ (and you bypass the gate), it falls back to `ema_lambda_default` (0.10 in `config/defaults.yaml`).
 
-Direction: `forecast > current → buy`, else `sell`. Round-based method selection (SMA/WMA/EMA for rounds 1/2/3) is overridden when a validated rule is specified per symbol.
-
-**λ grid per symbol (from P&L backtest):**
-- Calmer pairs (EURCHF, USDCHF): bias toward low λ (0.05–0.10)
-- Higher-beta pairs (BTCUSD): may tolerate higher λ (0.25–0.35)
-- Currently validated: BTCUSD uses λ=0.05
+Only one-sided EMAs are used — never centred / two-sided MAs, which need future bars and are invalid for live forecasting (Hyndman).
 
 ---
 
-## 6. Stage 1.5 — Sizing/Risk Node
+## 5. Position Sizing — Fixed Fractional
 
-`src/quanthack/risk/sizing.py`
+`src/quanthack/risk/sizing.py` (`FixedFractionSizer`)
 
-Sits between the directional signal and order submission. Translates direction into a survivable size, or returns `heave_to` (no trade).
-
-### Kelly sizing (now using measured edge)
+Kelly was removed. With only a thin, hard-won edge, the Kelly fraction is dominated by noise in the win-rate estimate (Chopra & Ziemba 1993: errors in the mean dominate ~20:1). For a 4-day competition that rewards a steady return and a shallow drawdown, a flat, predictable bet is both safer and easier to reason about.
 
 ```
-full_kelly  = p − q/b
-fractional  = max(0, full_kelly) × kelly_fraction   # half-Kelly by default
-size        = default_lot × min(kelly_multiple, max_lot_multiple)
+sl_pct = stop_distance / entry
+scale  = clamp(reference_sl_pct / sl_pct, 0.5, 2.0)
+lots   = round(default_lot * scale, 2)
 ```
 
-Where:
-- `p` = shrunk win probability from **validated OOS stats** (not regime confidence — that was the old bug)
-- `b` = measured payoff ratio from validated OOS stats
-- Shrinkage: `p_shrunk = (wins + prior_strength × 0.5) / (samples + prior_strength)` — Bayesian prior pull toward 0.5 prevents small samples driving large bets
+A tighter stop trades slightly more, a wider stop slightly less, so the dollar risk per trade stays roughly constant. Two stand-aside guards remain:
 
-### Heave-to gates (no trade)
-
-| Gate | Condition |
-|------|-----------|
-| No edge | `full_kelly ≤ 0` |
-| Low confidence | `confidence < min_confidence (0.55)` — anti-whipsaw band |
-| Storm | `rolling_vol > storm_vol_multiple (4×) × regime target` |
-| Round drawdown exhausted | intra-round drawdown ≥ 4% of round high-water |
-
-### Reefing (volatility scaling)
-
-`reef_factor = min(1, target_vol / rolling_vol)`, floored at 0.2. Cut sail when the sea gets rough.
-
-### Lee shore (margin headroom)
-
-`lee_factor = min(1, stop_out_pct / (sl_pct × leverage))`. Shrinks size so the stop-loss fires before a broker margin liquidation.
-
-### Current sizing config
+- **Per-round drawdown budget** — stop opening new risk once intra-round drawdown ≥ 4% (competition metrics reset daily at 10 PM).
+- **Storm guard** — stand aside when rolling volatility blows past `storm_vol`.
 
 ```yaml
 # config/defaults.yaml
 sizing:
-  kelly_fraction: 0.5
-  baseline_risk_fraction: 0.01
-  max_lot_multiple: 2.0          # hard cap at 2× default_lot
-  min_samples: 10
-  prior_win_prob: 0.5
-  prior_strength: 20
-  reef_floor: 0.2
-  storm_vol_multiple: 4.0
+  risk_fraction: 0.01
+  reference_sl_pct: 0.004
+  max_lot_multiple: 2.0
+  min_lot_multiple: 0.5
   per_round_drawdown_fraction: 0.04
-  stop_out_pct: 0.30
-  target_vol:
-    stable: 0.0008
-    volatile: 0.004
+  storm_vol: 0.02
 ```
 
 ```
@@ -210,128 +201,70 @@ DEFAULT_LOT=0.02
 MAX_LEVERAGE=30
 ```
 
-Typical result for a validated symbol with thin edge (p≈0.48, b≈1.3): size ≈ 0.04 lots.
-
 ---
 
-## 7. Execution Layer
+## 6. Execution Layer
 
 `src/quanthack/execution/mt5_client.py`
 
-### Order submission
-
-- Builds MT5 `TRADE_ACTION_DEAL` request with ATR-based SL/TP.
-- **Filling-mode auto-retry:** tries FOK (0) → IOC (1) → RETURN (2) in order, stops at the first one the broker accepts, and caches the working mode per symbol. Fixes `retcode=10030` (Unsupported filling mode) on metals/crypto.
-- Per-symbol filling mode cache (`_filling_cache`) — after the first successful fill, subsequent cycles go direct.
-
-### No position stacking
-
-`has_open_position(symbol)` checks whether this magic number already holds an open position. If yes, the order is skipped. Exits are handled by each position's TP/SL.
-
-### Volume clamping
-
-`_clamp_volume` rounds lot size to the broker's `volume_step`, caps at `volume_max`, floors at `volume_min`.
+- **Order submission** — `TRADE_ACTION_DEAL` with ATR-based SL/TP.
+- **Filling-mode auto-retry** — tries FOK → IOC → RETURN, caches the first one the broker accepts per symbol (fixes `retcode=10030` on metals/crypto).
+- **No position stacking** — `has_open_position(symbol)` skips a new order if this bot already holds one for that symbol; exits are handled by each position's TP/SL.
+- **Volume clamping** — rounds lot size to the broker's `volume_step`, caps at `volume_max`, floors at `volume_min`.
 
 ---
 
-## 8. Round-End Feedback Loop
+## 7. Round-End Feedback
 
-Triggered automatically at Ctrl+C, or at 10PM daily (competition round rollover):
+Triggered at Ctrl+C or at the 10 PM daily round rollover:
 
 ```
-trade_log.json
-      │
-      ├──► Claude claude-sonnet-4-5 → structured round summary
-      │
-      ├──► _enrich_with_pnl() → MT5 closed-deal P&L merged in
-      │
-      ├──► compute_edge_stats() → per-(symbol, regime) win-rate (with shrinkage)
-      │
-      ├──► find_edge() → top Kelly-edge combos ("where am I winning?")
-      │
-      └──► params.json updated:
-            - edge_stats (→ Kelly sizing next round)
-            - last_round_summary
-            - gnn_window (retuned, clamped 10–60)
+trade_log.json  ──►  Claude claude-sonnet-4-5  ──►  short JSON summary
+                ──►  MT5 closed-deal P&L merged in
+                ──►  written to params.json "last_round_summary"
+                ──►  traced to Logfire
 ```
 
-`edge_stats` is distinct from `validated` — it accumulates from real closed trades. `validated` comes from the offline P&L backtest. Both feed into `_win_prob` in the sizing node (validated OOS stats take priority if samples ≥ `min_samples`).
+This is now purely a **report** — there is no Nemotron re-tuning and no Kelly edge_stats loop. Strategy parameters come only from the offline validation run. To improve the strategy, gather more history and re-run `run_validation.py`.
 
 ---
 
-## 9. Competition Configuration
-
-| Parameter | Value | Location |
-|-----------|-------|---------|
-| `DEFAULT_LOT` | 0.02 | `.env` |
-| `MAX_LEVERAGE` | 30 | `.env` |
-| `LIVE_TRADING` | true | `.env` |
-| `COMPETITION_ROUND` | 2 | `.env` |
-| `RR_RATIO` | 2.0 | `.env` |
-| `ATR_SL_MULTIPLIER` | 1.5 | `.env` |
-| `max_lot_multiple` | 2.0 | `config/defaults.yaml` |
-| `per_round_drawdown_fraction` | 4% | `config/defaults.yaml` |
-| Loop interval | 15 min | `scripts/run_live.py` |
-| Round reset time | 22:00 daily | `scripts/run_live.py` |
-
----
-
-## 10. How to Run
-
-### Smoke test (before every live session)
-```powershell
-$env:PYTHONUTF8=1; python scripts/smoke_test.py
-```
-
-### Re-run the P&L backtest (after accumulating more MT5 history)
-```powershell
-$env:PYTHONUTF8=1; python scripts/run_pnl_backtest.py
-# Options: --forex-only  --bars 8000  --no-write  --min-sharpe 0.2
-```
-
-### Live trading (real orders, validated symbols only)
-```powershell
-python scripts/run_live.py
-```
-
-### Live trading with Nemotron (legacy path for non-validated symbols)
-```powershell
-python scripts/run_live.py --nemotron
-```
-
-### Demo / dry-run (no real orders)
-```powershell
-python scripts/run_live.py --demo
-```
-
-### Single cycle and exit
-```powershell
-python scripts/run_live.py --once --demo
-```
-
-### Forex only
-```powershell
-python scripts/run_live.py --forex-only
-```
-
-Stop at any time with Ctrl+C — trade log is saved and the round-end report runs automatically before MT5 disconnects.
-
----
-
-## 11. Circuit Breaker
+## 8. Circuit Breaker
 
 `src/quanthack/risk/circuit_breaker.py`
 
-Triggers if equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` (default: $1M − $100K = $900K). When active:
-
-- All expert routing is bypassed.
-- `FallbackAgent` (EURCHF, SMA k=20, fixed 0.01 lots) takes over.
-- No API calls, no Nemotron, no scaling — capital preservation only.
-- Logs `circuit_breaker_triggered` to Logfire.
+If equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` ($1 M − $100 K = $900 K), all routing is bypassed and `FallbackAgent` (EURCHF, SMA k=20, fixed 0.01 lots) takes over — capital preservation only, no API calls.
 
 ---
 
-## 12. Instruments in Scope
+## 9. How to Run
+
+```powershell
+# 0. Pre-flight (no API/token cost; verifies every layer)
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_test.py
+
+# 1a. Import deep history (see section 2): crypto via ccxt, forex via HistData
+.\.venv\Scripts\python.exe scripts/import_crypto_ccxt.py --years 4
+.\.venv\Scripts\python.exe scripts/import_histdata.py --input-dir "C:\path\to\histdata_csvs"
+
+# 1b. Validate strategies against that history (writes survivors to params.json)
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+
+# 2. Dry-run live (no real orders)
+.\.venv\Scripts\python.exe scripts/run_live.py --demo
+
+# 3. Single cycle, then exit
+.\.venv\Scripts\python.exe scripts/run_live.py --once --demo
+
+# 4. Live trading (real orders, validated symbols only)
+.\.venv\Scripts\python.exe scripts/run_live.py
+```
+
+Other `run_live.py` flags: `--symbol X`, `--forex-only`, `--crypto-only`, `--interval 15`, `--no-round-end`. Stop with Ctrl+C — the trade log is saved and the round-end report runs automatically before MT5 disconnects.
+
+---
+
+## 10. Instruments in Scope
 
 ```
 FX (8):     EURUSD  GBPUSD  USDJPY  USDCHF  AUDUSD  USDCAD  EURCHF  EURGBP
@@ -339,59 +272,60 @@ Metals (2): XAUUSD  XAGUSD
 Crypto (5): BTCUSD  ETHUSD  SOLUSD  XRPUSD  BARUSD
 ```
 
-Defined in `config/instruments.yaml`. MetaTrader 5 symbol names are mapped in `MT5Client._build_symbol_map`.
+Defined in `config/instruments.yaml`; MT5 names mapped in `MT5Client._build_symbol_map`.
 
 ---
 
-## 13. Project Structure
+## 11. Project Structure
 
 ```
 quant-hack-mp/
 ├── config/
-│   ├── defaults.yaml         # Strategy knobs (sizing, ATR, EMA grids)
+│   ├── defaults.yaml         # EMA default, sizing, circuit breaker
 │   ├── instruments.yaml      # In-scope symbols
-│   └── params.json           # Runtime: vol thresholds, validated edge, edge_stats
+│   └── params.json           # Runtime: validated EMA params, last round summary
 ├── data/
-│   ├── backtests/            # P&L backtest reports (JSON, timestamped)
+│   ├── history/              # Imported deep M15 OHLCV ({SYMBOL}_m15.parquet)
+│   ├── backtests/            # Validation reports (JSON, timestamped)
 │   └── trade_logs/           # Per-session trade logs (JSON, timestamped)
 ├── scripts/
 │   ├── run_live.py           # Main live/demo runner
-│   ├── run_pnl_backtest.py   # Real P&L backtest + edge selection
-│   ├── run_backtest.py       # Legacy MAE-based param search (kept for comparison)
-│   ├── smoke_test.py         # Pre-flight architecture verification (12 sections)
-│   └── extract_data.py       # Build parquet cache from training zip
+│   ├── run_validation.py     # 4-stage MCPT validation + edge selection
+│   ├── import_crypto_ccxt.py # Pull 3–5y of 15m crypto candles via ccxt
+│   ├── import_histdata.py    # HistData.com forex M1 → M15 history
+│   ├── smoke_test.py         # Pre-flight architecture check (10 sections)
+│   ├── close_all.py          # Emergency close-all positions
+│   ├── extract_data.py       # Build parquet cache from training zip
+│   └── test_mt5_connection.py
 └── src/quanthack/
     ├── agents/
-    │   ├── regime.py          # Percentile + Nemotron regime classifiers
-    │   ├── stable_expert.py   # SMA / WMA / EMA signal
-    │   ├── volatile_expert.py # Visibility-graph momentum signal
+    │   ├── stable_expert.py   # EMAExpert — the one validated rule
     │   └── fallback.py        # Circuit-breaker fallback (EURCHF SMA)
     ├── backtest/
-    │   ├── pnl_backtest.py    # Real P&L simulation (NEW: replaces MAE objective)
-    │   └── stage2_grid.py     # Legacy MAE grid (kept for regime threshold tuning)
+    │   └── mcpt.py            # 4-stage Monte Carlo Permutation Test engine
     ├── data/
     │   ├── features.py        # rolling_vol, ATR, trend_slope, EMA
     │   └── loader.py          # Parquet → 15-min OHLCV bars
     ├── execution/
-    │   └── mt5_client.py      # MT5 connect/submit/close (filling-mode retry)
+    │   └── mt5_client.py      # MT5 connect/submit/close
     ├── feedback/
-    │   └── round_end.py       # Claude report, edge_stats, find_edge
+    │   └── round_end.py       # Claude round summary (report only)
     ├── risk/
     │   ├── circuit_breaker.py
-    │   ├── sizing.py          # Kelly + reefing + lee shore + heave-to
+    │   ├── sizing.py          # FixedFractionSizer
     │   └── stops.py           # ATR-based SL/TP construction
-    ├── config.py              # Settings dataclass (loads .env + YAML)
-    ├── pipeline.py            # Orchestrates one 15-min cycle
-    └── schemas.py             # Pydantic: OrderIntent, TradeResult, EdgeStats, etc.
+    ├── config.py              # Settings (loads .env + YAML)
+    ├── pipeline.py            # Orchestrates one cycle per symbol
+    └── schemas.py             # Pydantic: OrderIntent, TradeResult, SizingDecision
 ```
 
 ---
 
-## 14. Honest Caveats
+## 12. Honest Caveats
 
-- **Validated edge is thin.** OOS Sharpe 0.16–0.37 on 23–34 trades is weak and may be noise. The system trades only these symbols because trading everything else was provably net-negative after costs — not because these are proven winners.
-- **15-min bars were not validated in source papers.** Both the TG(TCN) paper and Kelly criterion literature used daily bars. All parameters are adapted, not confirmed.
-- **No crypto training data was available.** BTCUSD validated via MT5 live history only (~6000 bars of recent data). More history = better confidence.
-- **Kelly is only as good as the edge estimate.** Win probability and payoff come from the P&L backtest OOS stats, shrunk toward 0.5 with a Bayesian prior. Chopra–Ziemba: errors in means dominate Kelly error ~20:1. Sizing will remain conservative until many more real trades accumulate in `edge_stats`.
-- **The options-paper Kelly mechanism is not implemented.** Lillo–Mazzarisi–Tsaknaki (2025) use a European option overlay for estimation-risk robustness. We cannot do that on MT5 spot instruments. The adaptation used here (shrinkage + fractional Kelly) is the practical equivalent of the principle, not a literal port.
-- **Re-run the backtest regularly.** Run `run_pnl_backtest.py` after each round to incorporate the new MT5 history. The validated set may expand or contract as more data accumulates.
+- **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
+- **Validation needs enough history.** The walk-forward needs `train + 2 × step` bars (default 2,500). If MT5 only returns a few hundred bars for a symbol, lower `--train`/`--step` or download more history first (see below).
+- **15-min bars were not validated in any source paper.** The EMA rule and permutation methodology are adapted to this timeframe, not confirmed by literature.
+- **No LLM in the trading loop.** Claude only writes an end-of-round summary. There is no Nemotron and no LangChain — neither would improve a quantitative signal, and both add dependency and failure surface for zero edge.
+- **Re-run validation as history grows.** A symbol that fails on two weeks of data may pass on six months. Re-run `run_validation.py` regularly.
+```

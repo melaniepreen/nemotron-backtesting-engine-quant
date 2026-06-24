@@ -147,14 +147,8 @@ class MT5Client:
             raise RuntimeError(f"No tick for {broker_symbol}")
         return float(tick.bid), float(tick.ask)
 
-    def fetch_bars(self, symbol: str, count: int = 200, timeframe: int | None = None) -> list[dict]:
-        if mt5 is None:
-            raise RuntimeError("MT5 not available")
-        broker_symbol = self.normalize_symbol(symbol)
-        tf = timeframe or mt5.TIMEFRAME_M15
-        rates = mt5.copy_rates_from_pos(broker_symbol, tf, 0, count)
-        if rates is None:
-            raise RuntimeError(f"Could not fetch bars for {broker_symbol}")
+    @staticmethod
+    def _rates_to_dicts(rates) -> list[dict]:
         return [
             {
                 "time": r["time"],
@@ -166,6 +160,78 @@ class MT5Client:
             }
             for r in rates
         ]
+
+    def fetch_bars(self, symbol: str, count: int = 200, timeframe: int | None = None) -> list[dict]:
+        """Most recent `count` bars from the terminal's local history cache.
+
+        NOTE: copy_rates_from_pos only returns bars MT5 has already downloaded —
+        it does not pull from the broker server. For deep history use
+        fetch_bars_range, which forces a download.
+        """
+        if mt5 is None:
+            raise RuntimeError("MT5 not available")
+        broker_symbol = self.normalize_symbol(symbol)
+        tf = timeframe or mt5.TIMEFRAME_M15
+        rates = mt5.copy_rates_from_pos(broker_symbol, tf, 0, count)
+        if rates is None:
+            raise RuntimeError(f"Could not fetch bars for {broker_symbol}")
+        return self._rates_to_dicts(rates)
+
+    def fetch_bars_range(
+        self,
+        symbol: str,
+        days_back: int = 365,
+        timeframe: int | None = None,
+    ) -> list[dict]:
+        """Bars over the last `days_back` days via copy_rates_range.
+
+        Unlike copy_rates_from_pos, copy_rates_range asks for an explicit time
+        window, which makes MT5 download missing history from the broker server.
+        The symbol is selected into Market Watch first so the download can start.
+        Falls back to copy_rates_from_pos if the range query returns nothing.
+        """
+        if mt5 is None:
+            raise RuntimeError("MT5 not available")
+        import time
+        from datetime import datetime, timedelta
+
+        broker_symbol = self.normalize_symbol(symbol)
+        # Selecting the symbol is what lets MT5 sync its history base.
+        mt5.symbol_select(broker_symbol, True)
+        tf = timeframe or mt5.TIMEFRAME_M15
+        # MT5 wants NAIVE datetimes (UTC). Passing tz-aware ones returns the
+        # "-2 Invalid params" error, which is what made earlier range calls fail.
+        date_to = datetime.utcnow() + timedelta(days=1)
+        date_from = datetime.utcnow() - timedelta(days=days_back)
+
+        # The first copy_rates_range call kicks off an ASYNC download and often
+        # returns nothing until the data arrives. Retry a few times with a short
+        # wait so the terminal can backfill from the broker server.
+        rates = None
+        for attempt in range(5):
+            rates = mt5.copy_rates_range(broker_symbol, tf, date_from, date_to)
+            if rates is not None and len(rates) > 0:
+                break
+            time.sleep(1.5)
+            logger.info("Waiting for %s history download (attempt %d)...", broker_symbol, attempt + 1)
+
+        # Fall back to cached bars if the range never populated. Cap the request
+        # at the terminal's maxbars — asking for more returns 0 on most builds.
+        if rates is None or len(rates) == 0:
+            logger.warning(
+                "copy_rates_range empty for %s — using cached bars (broker may not hold this much M15 history)",
+                broker_symbol,
+            )
+            # Requesting >= the terminal's maxbars returns 0 ("Invalid params"),
+            # so step down through safe counts and take the largest that works.
+            for count in (50000, 20000, 10000, 5000, 2000, 1000):
+                rates = mt5.copy_rates_from_pos(broker_symbol, tf, 0, count)
+                if rates is not None and len(rates) > 0:
+                    break
+        if rates is None or len(rates) == 0:
+            raise RuntimeError(f"Could not fetch range bars for {broker_symbol}")
+        logger.info("%s: %d M15 bars available", broker_symbol, len(rates))
+        return self._rates_to_dicts(rates)
 
     def _filling_mode(self, symbol: str) -> int:
         if mt5 is None:
@@ -229,6 +295,15 @@ class MT5Client:
                 clamped_volume,
             )
 
+        # Deviation is measured in POINTS. A flat 10 is fine for FX (price ~1.0)
+        # but on a high-priced instrument like BTC (price ~60k, point 0.001) it is
+        # only a $0.01 slippage tolerance — tighter than the spread — so the broker
+        # rejects the market order (retcode 10006). Scale it to a fraction of price.
+        configured_dev = int(self.settings.defaults.get("order_deviation", 10))
+        deviation_pct = float(self.settings.defaults.get("deviation_pct", 0.002))
+        price_based_dev = int((price * deviation_pct) / point) if point else configured_dev
+        deviation = max(configured_dev, price_based_dev)
+
         base_request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": broker_symbol,
@@ -237,7 +312,7 @@ class MT5Client:
             "price": round(price, digits),
             "sl": round(order.stop_loss, digits),
             "tp": round(order.take_profit, digits) if order.take_profit else 0.0,
-            "deviation": self.settings.defaults.get("order_deviation", 10),
+            "deviation": deviation,
             "magic": self.settings.defaults.get("magic_number", 20260621),
             "comment": order.model_used[:31],
             "type_time": mt5.ORDER_TIME_GTC,

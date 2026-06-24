@@ -87,10 +87,7 @@ def run_round_end(
     updated = run_round_end_feedback(trades, settings.competition_round, settings)
     summary = updated.get("last_round_summary", {})
     print("\n=== Round-end summary ===")
-    print(json.dumps(summary, indent=2))
-    if summary.get("my_edge"):
-        print("\n--- Your edge (top (symbol, regime) by Kelly edge) ---")
-        print(json.dumps(summary["my_edge"], indent=2))
+    print(json.dumps(summary, indent=2, default=str))
     print("=========================\n")
 
 
@@ -99,7 +96,6 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="Run a single cycle then exit")
     parser.add_argument("--demo", action="store_true", help="Dry-run (no real orders)")
     parser.add_argument("--symbol", type=str, default=None, help="Trade one symbol only")
-    parser.add_argument("--nemotron", action="store_true", help="Use Nemotron regime classifier")
     parser.add_argument("--interval", type=int, default=15, help="Loop interval in minutes")
     parser.add_argument("--no-round-end", action="store_true", help="Skip round-end report on exit")
     parser.add_argument("--forex-only", action="store_true", help="Trade FX pairs only (skip metals and crypto)")
@@ -110,7 +106,7 @@ def main() -> None:
     if args.demo:
         settings.live_trading = False
 
-    pipeline = TradingPipeline(settings, use_nemotron=args.nemotron)
+    pipeline = TradingPipeline(settings)
 
     try:
         pipeline.connect()

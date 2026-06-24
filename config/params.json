@@ -398,150 +398,23 @@
   "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds \u2014 Claude will retune after Round 1 trades.",
   "last_round_summary": {
     "round": 2,
-    "total_trades": 14,
-    "successful_trades": 14,
-    "failed_trades": 0,
-    "total_profit": -196.38,
-    "regime": "stable",
-    "models_used": [
-      "stable_WMA_k10",
-      "stable_WMA_k8",
-      "stable_WMA_k5",
-      "stable_WMA_k6"
+    "orders_submitted": 2,
+    "orders_accepted": 2,
+    "realised_wins": 0,
+    "realised_losses": 0,
+    "net_profit": 0.0,
+    "anomalies": [],
+    "win_rate": "N/A (0 closed trades)",
+    "key_observations": [
+      "2 sell positions opened (BTCUSD, BARUSD), none closed yet",
+      "Both trades using stable regime classification",
+      "Different EMA lambda parameters (0.30 vs 0.05) across models",
+      "100% order acceptance rate (2/2)"
     ],
-    "trades_by_result": {
-      "profitable": 3,
-      "loss": 1,
-      "breakeven": 10
-    },
-    "trades_by_asset_class": {
-      "forex": 8,
-      "crypto": 6
-    },
-    "best_trade": {
-      "symbol": "BTCUSD",
-      "profit": 39.94,
-      "side": "buy"
-    },
-    "worst_trade": {
-      "symbol": "EURUSD",
-      "profit": -320.32,
-      "side": "sell"
-    },
-    "notable_events": [
-      "EURUSD sell position resulted in significant loss of -320.32",
-      "Two BTCUSD trades (one buy, one sell) each contributed +39.94 profit",
-      "10 out of 14 trades closed at breakeven (0.0 profit)",
-      "All trades executed successfully with retcode 10009"
-    ],
-    "edge_ranking": [
-      {
-        "symbol": "BTCUSD",
-        "regime": "stable",
-        "win_prob": 0.5455,
-        "samples": 2,
-        "kelly_edge": 0.3182
-      },
-      {
-        "symbol": "USDJPY",
-        "regime": "stable",
-        "win_prob": 0.5238,
-        "samples": 1,
-        "kelly_edge": 0.2857
-      },
-      {
-        "symbol": "USDCHF",
-        "regime": "stable",
-        "win_prob": 0.5238,
-        "samples": 1,
-        "kelly_edge": 0.2857
-      },
-      {
-        "symbol": "EURUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "GBPUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "AUDUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "USDCAD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "EURCHF",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "EURGBP",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "BARUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "ETHUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      },
-      {
-        "symbol": "SOLUSD",
-        "regime": "stable",
-        "win_prob": 0.4762,
-        "samples": 1,
-        "kelly_edge": 0.2143
-      }
-    ],
-    "my_edge": [
-      {
-        "symbol": "BTCUSD",
-        "regime": "stable",
-        "win_prob": 0.5455,
-        "samples": 2,
-        "kelly_edge": 0.3182
-      },
-      {
-        "symbol": "USDJPY",
-        "regime": "stable",
-        "win_prob": 0.5238,
-        "samples": 1,
-        "kelly_edge": 0.2857
-      },
-      {
-        "symbol": "USDCHF",
-        "regime": "stable",
-        "win_prob": 0.5238,
-        "samples": 1,
-        "kelly_edge": 0.2857
-      }
+    "risk_flags": [
+      "No realized P&L - positions still open or just initiated",
+      "Both positions are short exposure - directionally concentrated",
+      "Unable to assess trade quality without closed positions"
     ]
   },
   "edge_stats": {
@@ -643,25 +516,32 @@
     }
   },
   "validated": {
-    "USDCAD": {
-      "expert": "volatile",
-      "method": "momentum",
-      "window": 40,
-      "win_prob": 0.4783,
-      "payoff_ratio": 1.3009,
-      "sharpe": 0.3675,
-      "profit_factor": 1.1928,
-      "num_trades": 23
+    "EURGBP": {
+      "expert": "stable",
+      "method": "ema",
+      "lambda": 0.02,
+      "insample_pf": 1.0211,
+      "insample_p": 0.005,
+      "wf_pf": 1.019,
+      "wf_p": 0.0196
     },
     "BTCUSD": {
       "expert": "stable",
       "method": "ema",
+      "lambda": 0.3,
+      "insample_pf": 1.0186,
+      "insample_p": 0.0299,
+      "wf_pf": 1.0152,
+      "wf_p": 0.0392
+    },
+    "BARUSD": {
+      "expert": "stable",
+      "method": "ema",
       "lambda": 0.05,
-      "win_prob": 0.3824,
-      "payoff_ratio": 1.7168,
-      "sharpe": 0.1605,
-      "profit_factor": 1.0626,
-      "num_trades": 34
+      "insample_pf": 1.0986,
+      "insample_p": 0.005,
+      "wf_pf": 1.0962,
+      "wf_p": 0.0196
     }
   }
 }
