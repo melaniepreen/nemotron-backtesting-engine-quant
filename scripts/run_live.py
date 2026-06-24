@@ -102,6 +102,8 @@ def main() -> None:
     parser.add_argument("--nemotron", action="store_true", help="Use Nemotron regime classifier")
     parser.add_argument("--interval", type=int, default=15, help="Loop interval in minutes")
     parser.add_argument("--no-round-end", action="store_true", help="Skip round-end report on exit")
+    parser.add_argument("--forex-only", action="store_true", help="Trade FX pairs only (skip metals and crypto)")
+    parser.add_argument("--crypto-only", action="store_true", help="Trade crypto only (skip FX and metals)")
     args = parser.parse_args()
 
     settings = Settings.load()
@@ -118,6 +120,12 @@ def main() -> None:
 
     if args.symbol:
         symbols = [args.symbol]
+    elif args.crypto_only:
+        symbols = settings.crypto
+        logging.info("Crypto-only mode: trading %s", symbols)
+    elif args.forex_only:
+        symbols = settings.fx_pairs
+        logging.info("Forex-only mode: trading %s", symbols)
     else:
         symbols = settings.fx_pairs + settings.metals + settings.crypto
 

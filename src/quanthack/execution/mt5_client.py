@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Any
 
 from quanthack.config import Settings
@@ -21,6 +22,7 @@ class MT5Client:
         self.settings = settings
         self._symbol_map: dict[str, str] = {}
         self._initialized = False
+        self._filling_cache: dict[str, int] = {}  # symbol → known-working filling mode
 
     def initialize(self) -> bool:
         if mt5 is None:
@@ -112,6 +114,32 @@ class MT5Client:
             pnl[base] = pnl.get(base, 0.0) + float(d.profit)
         return pnl
 
+    def open_positions(self, symbol: str | None = None, magic_only: bool = True) -> list[dict]:
+        """Open positions, by default only this bot's (filtered by magic).
+
+        Set magic_only=False to include manual / other-EA positions too.
+        """
+        if mt5 is None:
+            return []
+        magic = int(self.settings.defaults.get("magic_number", 20260621))
+        broker_symbol = self.normalize_symbol(symbol) if symbol else None
+        positions = mt5.positions_get(symbol=broker_symbol) if broker_symbol else mt5.positions_get()
+        if not positions:
+            return []
+        return [
+            {
+                "symbol": p.symbol,
+                "type": "buy" if p.type == mt5.POSITION_TYPE_BUY else "sell",
+                "volume": float(p.volume),
+                "ticket": int(p.ticket),
+            }
+            for p in positions
+            if (not magic_only or int(p.magic) == magic)
+        ]
+
+    def has_open_position(self, symbol: str) -> bool:
+        return len(self.open_positions(symbol)) > 0
+
     def get_tick(self, symbol: str) -> tuple[float, float]:
         broker_symbol = self.normalize_symbol(symbol)
         tick = mt5.symbol_info_tick(broker_symbol) if mt5 else None
@@ -146,11 +174,35 @@ class MT5Client:
         if info is None:
             return mt5.ORDER_FILLING_IOC
         filling = info.filling_mode
-        if filling & mt5.ORDER_FILLING_IOC:
-            return mt5.ORDER_FILLING_IOC
-        if filling & mt5.ORDER_FILLING_FOK:
+        # SYMBOL filling_mode bitmask: bit 0 (value 1) = FOK capable, bit 1 (value 2) = IOC capable.
+        # ORDER constants: ORDER_FILLING_FOK=0, ORDER_FILLING_IOC=1, ORDER_FILLING_RETURN=2.
+        if filling & 1:
             return mt5.ORDER_FILLING_FOK
+        if filling & 2:
+            return mt5.ORDER_FILLING_IOC
         return mt5.ORDER_FILLING_RETURN
+
+    @staticmethod
+    def _clamp_volume(volume: float, info: Any) -> float:
+        """Clamp a requested lot size to the broker's min/max and round to step.
+
+        Brokers reject orders whose volume is below volume_min, above volume_max,
+        or not aligned to volume_step. We round DOWN to the nearest step (never
+        bet more than intended), then clamp into [volume_min, volume_max].
+        """
+        vmin = float(getattr(info, "volume_min", 0.01)) if info else 0.01
+        vmax = float(getattr(info, "volume_max", 0.0)) if info else 0.0
+        vstep = float(getattr(info, "volume_step", 0.01)) if info else 0.01
+
+        v = volume
+        if vstep > 0:
+            v = math.floor(v / vstep) * vstep
+        if vmax > 0:
+            v = min(v, vmax)
+        v = max(v, vmin)
+        # Align decimals to the step to avoid float noise (e.g. 9.999999999).
+        decimals = max(0, len(f"{vstep:.8f}".rstrip("0").split(".")[-1])) if vstep > 0 else 2
+        return round(v, decimals)
 
     def submit_order(self, order: OrderIntent, dry_run: bool = False) -> TradeResult:
         if mt5 is None:
@@ -168,10 +220,19 @@ class MT5Client:
         point = float(info.point) if info else 0.00001
         digits = int(info.digits) if info else 5
 
-        request = {
+        clamped_volume = self._clamp_volume(float(order.size), info)
+        if clamped_volume != float(order.size):
+            logger.warning(
+                "Volume for %s clamped %.4f -> %.4f (broker min/max/step)",
+                order.symbol,
+                float(order.size),
+                clamped_volume,
+            )
+
+        base_request = {
             "action": mt5.TRADE_ACTION_DEAL,
             "symbol": broker_symbol,
-            "volume": float(order.size),
+            "volume": clamped_volume,
             "type": order_type,
             "price": round(price, digits),
             "sl": round(order.stop_loss, digits),
@@ -180,22 +241,39 @@ class MT5Client:
             "magic": self.settings.defaults.get("magic_number", 20260621),
             "comment": order.model_used[:31],
             "type_time": mt5.ORDER_TIME_GTC,
-            "type_filling": self._filling_mode(order.symbol),
         }
 
         if dry_run:
+            request = {**base_request, "type_filling": self._filling_mode(order.symbol)}
             logger.info("DRY RUN order: %s", request)
             return TradeResult(symbol=order.symbol, success=True, retcode=0, comment="dry_run", order_intent=order)
 
-        result = mt5.order_send(request)
-        if result is None:
-            code, msg = mt5.last_error()
-            return TradeResult(symbol=order.symbol, success=False, retcode=code, comment=str(msg))
+        # Try the cached/detected filling mode first, then fall back through all modes.
+        # retcode=10030 means unsupported filling mode — try the next one.
+        if order.symbol in self._filling_cache:
+            candidates = [self._filling_cache[order.symbol]]
+        else:
+            preferred = self._filling_mode(order.symbol)
+            all_modes = [mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_RETURN]
+            candidates = [preferred] + [m for m in all_modes if m != preferred]
+
+        result = None
+        for filling in candidates:
+            request = {**base_request, "type_filling": filling}
+            result = mt5.order_send(request)
+            if result is None:
+                code, msg = mt5.last_error()
+                return TradeResult(symbol=order.symbol, success=False, retcode=code, comment=str(msg))
+            if result.retcode != 10030:
+                if result.retcode == mt5.TRADE_RETCODE_DONE:
+                    self._filling_cache[order.symbol] = filling
+                    logger.info("Filling mode %d works for %s — cached", filling, order.symbol)
+                break
+            logger.warning("Filling mode %d rejected for %s (10030), trying next", filling, order.symbol)
 
         success = result.retcode == mt5.TRADE_RETCODE_DONE
         try:
             import logfire
-
             logfire.info("mt5_order_result", retcode=result.retcode, order=order.model_dump())
         except Exception:
             pass
@@ -207,6 +285,78 @@ class MT5Client:
             comment=str(result.comment),
             order_intent=order,
         )
+
+    def close_position(self, position: dict, dry_run: bool = False) -> TradeResult:
+        """Close a single open position (dict from open_positions) at market."""
+        if mt5 is None:
+            raise RuntimeError("MT5 not available")
+
+        broker_symbol = position["symbol"]
+        ticket = int(position["ticket"])
+        volume = float(position["volume"])
+        is_buy = position["type"] == "buy"
+
+        tick = mt5.symbol_info_tick(broker_symbol)
+        if tick is None:
+            return TradeResult(symbol=broker_symbol, success=False, retcode=-1, comment="no tick")
+        info = mt5.symbol_info(broker_symbol)
+        digits = int(info.digits) if info else 5
+
+        # Close a buy by selling at bid; close a sell by buying at ask.
+        close_type = mt5.ORDER_TYPE_SELL if is_buy else mt5.ORDER_TYPE_BUY
+        price = float(tick.bid) if is_buy else float(tick.ask)
+
+        base_request = {
+            "action": mt5.TRADE_ACTION_DEAL,
+            "symbol": broker_symbol,
+            "volume": volume,
+            "type": close_type,
+            "position": ticket,
+            "price": round(price, digits),
+            "deviation": self.settings.defaults.get("order_deviation", 10),
+            "magic": self.settings.defaults.get("magic_number", 20260621),
+            "comment": "close_all",
+            "type_time": mt5.ORDER_TIME_GTC,
+        }
+
+        if dry_run:
+            logger.info("DRY RUN close: %s", base_request)
+            return TradeResult(symbol=broker_symbol, success=True, retcode=0, comment="dry_run_close")
+
+        result = None
+        for filling in (mt5.ORDER_FILLING_FOK, mt5.ORDER_FILLING_IOC, mt5.ORDER_FILLING_RETURN):
+            request = {**base_request, "type_filling": filling}
+            result = mt5.order_send(request)
+            if result is None:
+                code, msg = mt5.last_error()
+                return TradeResult(symbol=broker_symbol, success=False, retcode=code, comment=str(msg))
+            if result.retcode != 10030:
+                break
+            logger.warning("Filling mode %d rejected closing %s (10030), trying next", filling, broker_symbol)
+
+        success = result.retcode == mt5.TRADE_RETCODE_DONE
+        return TradeResult(
+            symbol=broker_symbol,
+            success=success,
+            retcode=int(result.retcode),
+            comment=str(result.comment),
+        )
+
+    def close_all(
+        self, symbol: str | None = None, magic_only: bool = True, dry_run: bool = False
+    ) -> list[TradeResult]:
+        """Close open positions. By default only this bot's (magic-filtered)."""
+        positions = self.open_positions(symbol, magic_only=magic_only)
+        results: list[TradeResult] = []
+        for p in positions:
+            try:
+                results.append(self.close_position(p, dry_run=dry_run))
+            except Exception as exc:
+                logger.exception("Failed to close %s ticket=%s: %s", p["symbol"], p["ticket"], exc)
+                results.append(
+                    TradeResult(symbol=p["symbol"], success=False, retcode=-1, comment=str(exc))
+                )
+        return results
 
     def account_summary(self) -> dict[str, Any]:
         if mt5 is None:

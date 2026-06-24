@@ -56,11 +56,19 @@ class StableExpert:
     def params_for_symbol(self, symbol: str) -> dict:
         return self.settings.params.get("stable_expert", {}).get(symbol, {})
 
-    def forecast(self, prices: list[float], symbol: str, round_num: int) -> tuple[float | None, str]:
-        method = self.method_for_round(round_num, symbol)
+    def forecast(
+        self,
+        prices: list[float],
+        symbol: str,
+        round_num: int,
+        method_override: str | None = None,
+        k_override: int | None = None,
+        lam_override: float | None = None,
+    ) -> tuple[float | None, str]:
+        method = method_override or self.method_for_round(round_num, symbol)
         p = self.params_for_symbol(symbol)
-        k = int(p.get("k", self.settings.defaults.get("sma_k_default", 20)))
-        lam = float(p.get("lambda", 0.10))
+        k = int(k_override if k_override is not None else p.get("k", self.settings.defaults.get("sma_k_default", 20)))
+        lam = float(lam_override if lam_override is not None else p.get("lambda", 0.10))
 
         if method == "sma":
             return sma_forecast(prices, k), f"SMA_k{k}"
@@ -77,13 +85,18 @@ class StableExpert:
         regime: str = "stable",
         stop_level_points: int = 0,
         point: float = 0.00001,
+        method_override: str | None = None,
+        k_override: int | None = None,
+        lam_override: float | None = None,
     ) -> OrderIntent | None:
         if len(bars) < 30:
             return None
 
         prices = bars["close"].tolist()
         current = prices[-1]
-        forecast_val, model_tag = self.forecast(prices, symbol, round_num)
+        forecast_val, model_tag = self.forecast(
+            prices, symbol, round_num, method_override, k_override, lam_override
+        )
         if forecast_val is None:
             return None
 

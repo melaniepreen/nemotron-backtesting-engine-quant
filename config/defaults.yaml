@@ -26,9 +26,10 @@ circuit_breaker:
 sizing:
   kelly_fraction: 0.5            # half-Kelly: tempers short-term + estimation risk
   baseline_risk_fraction: 0.01   # equity fraction at risk that maps to default_lot
-  max_lot_multiple: 5.0          # cap final size at 5x default_lot
+  max_lot_multiple: 2.0          # hard cap: final size never exceeds 2x default_lot
   min_edge: 0.0                  # require positive full-Kelly edge, else heave-to
-  min_confidence: 0.55           # regime confidence band; below => heave-to (anti-whipsaw)
+  min_confidence: 0.55           # anti-whipsaw gate only; confidence is NOT used as win-prob anymore
+  min_samples: 10                # need >=10 measured trades before trusting an edge
   prior_win_prob: 0.5            # shrinkage prior (no assumed edge)
   prior_strength: 20             # pseudo-count; higher => more shrinkage (estimation risk)
   reef_floor: 0.2                # never reef below 20% of base size

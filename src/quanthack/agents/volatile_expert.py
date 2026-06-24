@@ -63,8 +63,9 @@ class VolatileExpert:
         regime: str = "volatile",
         stop_level_points: int = 0,
         point: float = 0.00001,
+        window_override: int | None = None,
     ) -> OrderIntent | None:
-        window_size = self.window_for(symbol)
+        window_size = int(window_override) if window_override else self.window_for(symbol)
         if len(bars) < window_size + 5:
             return None
 

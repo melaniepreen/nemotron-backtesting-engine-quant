@@ -33,6 +33,9 @@ class TradingPipeline:
         self.trade_log: list[dict[str, Any]] = []
         # Per-round high-water mark for the drawdown budget (resets each round).
         self.round_high_water: float = settings.starting_equity
+        # Symbols with proven out-of-sample edge (from run_pnl_backtest.py). When
+        # non-empty, ONLY these are traded, each routed to its validated rule.
+        self.validated: dict[str, Any] = settings.params.get("validated", {})
 
     def start_new_round(self, equity: float | None = None) -> None:
         """Reset per-round risk state (competition metrics reset 10PM daily)."""
@@ -88,18 +91,17 @@ class TradingPipeline:
             stop_level = 0
             point = 0.00001
 
+        # Validated-only gate: if we have a proven edge set, skip anything not in it.
+        if self.validated and symbol not in self.validated:
+            logger.info("Skip %s: not in validated edge set", symbol)
+            return None
+
         bars = self._bars_from_mt5(symbol)
         features = self._regime_features(symbol, bars)
 
-        try:
-            import logfire
-
-            with logfire.span("Stage0_decision", instrument=symbol, round=round_num):
-                regime_decision = self.regime_classifier.classify(features)
-        except ImportError:
-            regime_decision = self.regime_classifier.classify(features)
-
         order: OrderIntent | None = None
+        regime_label = "stable"
+        regime_confidence = 1.0
 
         if self.circuit_breaker.is_active():
             fallback = self.circuit_breaker.get_fallback_agent()
@@ -109,34 +111,42 @@ class TradingPipeline:
             order = fallback.decide(prices)
             if order:
                 order.symbol = fb_symbol
-        elif regime_decision.regime == "volatile":
-            try:
-                import logfire
-
-                with logfire.span("Stage1_predict", instrument=symbol, regime="volatile", round=round_num):
-                    order = self.volatile_expert.decide(
-                        symbol, bars, round_num, self.settings.default_lot,
-                        regime="volatile", stop_level_points=stop_level, point=point,
-                    )
-            except ImportError:
+        elif symbol in self.validated:
+            # Deterministic: trade the exact rule that validated out-of-sample.
+            # No regime classifier / Nemotron call — the rule is fixed per symbol.
+            v = self.validated[symbol]
+            regime_label = "volatile" if v.get("expert") == "volatile" else "stable"
+            if v.get("expert") == "volatile":
                 order = self.volatile_expert.decide(
                     symbol, bars, round_num, self.settings.default_lot,
                     regime="volatile", stop_level_points=stop_level, point=point,
+                    window_override=v.get("window"),
                 )
-        else:
-            try:
-                import logfire
-
-                with logfire.span("Stage2_predict", instrument=symbol, regime="stable", round=round_num):
-                    order = self.stable_expert.decide(
-                        symbol, bars, round_num, self.settings.default_lot,
-                        regime="stable", stop_level_points=stop_level, point=point,
-                    )
-            except ImportError:
+            else:
                 order = self.stable_expert.decide(
                     symbol, bars, round_num, self.settings.default_lot,
                     regime="stable", stop_level_points=stop_level, point=point,
+                    method_override=v.get("method"),
+                    k_override=v.get("k"),
+                    lam_override=v.get("lambda"),
                 )
+        else:
+            # Legacy path (no validated set yet): regime classifier picks the expert.
+            try:
+                import logfire
+
+                with logfire.span("Stage0_decision", instrument=symbol, round=round_num):
+                    regime_decision = self.regime_classifier.classify(features)
+            except ImportError:
+                regime_decision = self.regime_classifier.classify(features)
+            regime_label = regime_decision.regime
+            regime_confidence = regime_decision.confidence
+
+            expert = self.volatile_expert if regime_label == "volatile" else self.stable_expert
+            order = expert.decide(
+                symbol, bars, round_num, self.settings.default_lot,
+                regime=regime_label, stop_level_points=stop_level, point=point,
+            )
 
         if order is None:
             logger.info("No signal for %s", symbol)
@@ -148,8 +158,8 @@ class TradingPipeline:
             sl_distance = abs((order.entry_price or 0.0) - order.stop_loss)
             sizing_inputs = SizingInputs(
                 symbol=symbol,
-                regime=regime_decision.regime,
-                confidence=regime_decision.confidence,
+                regime=regime_label,
+                confidence=regime_confidence,
                 rolling_vol=features.rolling_vol,
                 entry=order.entry_price or 0.0,
                 sl_distance=sl_distance,
@@ -159,7 +169,7 @@ class TradingPipeline:
             try:
                 import logfire
 
-                with logfire.span("Stage1_5_sizing", instrument=symbol, regime=regime_decision.regime, round=round_num):
+                with logfire.span("Stage1_5_sizing", instrument=symbol, regime=regime_label, round=round_num):
                     sizing = self.sizing_node.decide(order, sizing_inputs)
             except ImportError:
                 sizing = self.sizing_node.decide(order, sizing_inputs)
@@ -170,6 +180,10 @@ class TradingPipeline:
             order.size = sizing.size
 
         effective_dry_run = dry_run or not self.settings.live_trading
+        if not effective_dry_run and self.mt5.has_open_position(order.symbol):
+            logger.info("Skip %s: position already open (no stacking)", order.symbol)
+            return None
+
         result = self.mt5.submit_order(order, dry_run=effective_dry_run)
         self.trade_log.append(result.model_dump())
         logger.info(

@@ -59,46 +59,49 @@ class SizingRiskNode:
         self.storm_vol_multiple = float(cfg.get("storm_vol_multiple", 4.0))
         self.per_round_drawdown_fraction = float(cfg.get("per_round_drawdown_fraction", 0.04))
         self.stop_out_pct = float(cfg.get("stop_out_pct", 0.30))
+        self.min_samples = int(cfg.get("min_samples", 10))
         self.edge_stats = settings.params.get("edge_stats", {})
+        # Measured out-of-sample edge per symbol (from run_pnl_backtest.py).
+        self.validated = settings.params.get("validated", {})
 
     # --- edge estimation (estimation-risk aware) ---------------------------
 
-    def _payoff_ratio(self) -> float:
-        """Win:loss payoff ratio for a stop/target trade ~= the RR ratio."""
+    def _payoff_ratio(self, symbol: str) -> float:
+        """Measured win:loss payoff ratio for the symbol; fall back to RR ratio."""
+        v = self.validated.get(symbol)
+        if v and float(v.get("payoff_ratio", 0.0)) > 0:
+            return max(float(v["payoff_ratio"]), 0.1)
         return max(self.settings.rr_ratio, 0.1)
 
     def _win_prob(self, symbol: str, regime: str, confidence: float) -> tuple[float, int]:
-        """Shrunk win-probability estimate for (symbol, regime).
+        """Shrunk win-probability estimate, MEASURED-edge first.
 
-        Uses realized stats when available, shrunk toward a conservative prior
-        with a pseudo-count so low-sample estimates can't drive large bets.
-        Falls back to regime confidence (also shrunk) when no history exists.
+        Priority: validated OOS win rate > realized edge_stats > conservative
+        prior. In all cases we shrink toward 0.5 with a pseudo-count so the thin
+        samples behind a backtested edge cannot drive an oversized bet. Regime
+        confidence is NOT used as a win probability (that was the old bug).
         """
-        stats = self.edge_stats.get(symbol, {}).get(regime, {})
-        wins = float(stats.get("wins", 0.0))
-        losses = float(stats.get("losses", 0.0))
-        samples = int(wins + losses)
-
-        if samples > 0:
-            raw_p = wins / samples
+        v = self.validated.get(symbol)
+        if v and int(v.get("num_trades", 0)) >= self.min_samples:
+            samples = int(v["num_trades"])
+            wins = float(v["win_prob"]) * samples
         else:
-            # No history: lean on regime confidence but keep it modest.
-            raw_p = 0.5 + (confidence - 0.5) * 0.5
+            stats = self.edge_stats.get(symbol, {}).get(regime, {})
+            wins = float(stats.get("wins", 0.0))
+            losses = float(stats.get("losses", 0.0))
+            samples = int(wins + losses)
 
         # Bayesian-style shrinkage toward the prior (tackles estimation risk).
         shrunk = (wins + self.prior_strength * self.prior_win_prob) / (
             samples + self.prior_strength
         )
-        # Blend the (possibly confidence-derived) raw estimate with the shrunk
-        # one; weight the shrunk estimate more as it is the conservative anchor.
-        p = 0.5 * raw_p + 0.5 * shrunk
-        return max(0.0, min(1.0, p)), samples
+        return max(0.0, min(1.0, shrunk)), samples
 
     def kelly_fraction_for(
         self, symbol: str, regime: str, confidence: float
     ) -> tuple[float, float, int]:
         """Return (fractional_kelly, full_kelly, samples)."""
-        b = self._payoff_ratio()
+        b = self._payoff_ratio(symbol)
         p, samples = self._win_prob(symbol, regime, confidence)
         q = 1.0 - p
         # f* = (b*p - q) / b = p - q/b

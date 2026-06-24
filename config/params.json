@@ -110,9 +110,18 @@
   },
   "per_symbol": {
     "EURUSD": {
-      "sma": { "k": 10, "val_mae": 0.0005326408132530127 },
-      "wma": { "k": 10, "val_mae": 0.0004315569550930919 },
-      "ema": { "lambda": 0.2, "val_mae": 0.0004548443989454581 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.0005326408132530127
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.0004315569550930919
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.0004548443989454581
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -120,9 +129,18 @@
       "vol_threshold": 0.0003073584747378117
     },
     "GBPUSD": {
-      "sma": { "k": 10, "val_mae": 0.0006587085843373591 },
-      "wma": { "k": 10, "val_mae": 0.0005387123493975889 },
-      "ema": { "lambda": 0.2, "val_mae": 0.0005609797846555172 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.0006587085843373591
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.0005387123493975889
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.0005609797846555172
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -130,9 +148,18 @@
       "vol_threshold": 0.0004074969115739364
     },
     "USDJPY": {
-      "sma": { "k": 10, "val_mae": 0.035256099397591535 },
-      "wma": { "k": 10, "val_mae": 0.029137390470975078 },
-      "ema": { "lambda": 0.2, "val_mae": 0.030562938853658177 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.035256099397591535
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.029137390470975078
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.030562938853658177
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -140,9 +167,18 @@
       "vol_threshold": 0.00022675167845593298
     },
     "USDCHF": {
-      "sma": { "k": 10, "val_mae": 0.00047097515060241086 },
-      "wma": { "k": 10, "val_mae": 0.0003840690032858765 },
-      "ema": { "lambda": 0.2, "val_mae": 0.0003957882069973207 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.00047097515060241086
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.0003840690032858765
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.0003957882069973207
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -150,9 +186,18 @@
       "vol_threshold": 0.0003985479033749427
     },
     "AUDUSD": {
-      "sma": { "k": 10, "val_mae": 0.000515543674698791 },
-      "wma": { "k": 10, "val_mae": 0.00041967305585980335 },
-      "ema": { "lambda": 0.2, "val_mae": 0.00043770296776692784 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.000515543674698791
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.00041967305585980335
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.00043770296776692784
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -160,9 +205,18 @@
       "vol_threshold": 0.0005352342427524377
     },
     "USDCAD": {
-      "sma": { "k": 10, "val_mae": 0.00047122966867470066 },
-      "wma": { "k": 10, "val_mae": 0.00038283118838991996 },
-      "ema": { "lambda": 0.2, "val_mae": 0.00040301133459141446 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.00047122966867470066
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.00038283118838991996
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.00040301133459141446
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -170,9 +224,18 @@
       "vol_threshold": 0.00024666852821019863
     },
     "EURCHF": {
-      "sma": { "k": 10, "val_mae": 0.00030 },
-      "wma": { "k": 10, "val_mae": 0.00025 },
-      "ema": { "lambda": 0.2, "val_mae": 0.00026 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.0003
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.00025
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.00026
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -180,9 +243,18 @@
       "vol_threshold": 0.00028
     },
     "EURGBP": {
-      "sma": { "k": 10, "val_mae": 0.00024 },
-      "wma": { "k": 10, "val_mae": 0.00020 },
-      "ema": { "lambda": 0.2, "val_mae": 0.00021 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.00024
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.0002
+      },
+      "ema": {
+        "lambda": 0.2,
+        "val_mae": 0.00021
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -190,9 +262,18 @@
       "vol_threshold": 0.00022
     },
     "XAUUSD": {
-      "sma": { "k": 10, "val_mae": 3.5 },
-      "wma": { "k": 10, "val_mae": 2.8 },
-      "ema": { "lambda": 0.15, "val_mae": 2.9 },
+      "sma": {
+        "k": 10,
+        "val_mae": 3.5
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 2.8
+      },
+      "ema": {
+        "lambda": 0.15,
+        "val_mae": 2.9
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -200,9 +281,18 @@
       "vol_threshold": 0.0035
     },
     "XAGUSD": {
-      "sma": { "k": 10, "val_mae": 0.12 },
-      "wma": { "k": 10, "val_mae": 0.10 },
-      "ema": { "lambda": 0.15, "val_mae": 0.10 },
+      "sma": {
+        "k": 10,
+        "val_mae": 0.12
+      },
+      "wma": {
+        "k": 10,
+        "val_mae": 0.1
+      },
+      "ema": {
+        "lambda": 0.15,
+        "val_mae": 0.1
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 10,
@@ -210,9 +300,18 @@
       "vol_threshold": 0.0055
     },
     "BTCUSD": {
-      "sma": { "k": 8, "val_mae": 800.0 },
-      "wma": { "k": 8, "val_mae": 650.0 },
-      "ema": { "lambda": 0.25, "val_mae": 680.0 },
+      "sma": {
+        "k": 8,
+        "val_mae": 800.0
+      },
+      "wma": {
+        "k": 8,
+        "val_mae": 650.0
+      },
+      "ema": {
+        "lambda": 0.25,
+        "val_mae": 680.0
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 8,
@@ -220,9 +319,18 @@
       "vol_threshold": 0.022
     },
     "ETHUSD": {
-      "sma": { "k": 8, "val_mae": 45.0 },
-      "wma": { "k": 8, "val_mae": 37.0 },
-      "ema": { "lambda": 0.25, "val_mae": 38.0 },
+      "sma": {
+        "k": 8,
+        "val_mae": 45.0
+      },
+      "wma": {
+        "k": 8,
+        "val_mae": 37.0
+      },
+      "ema": {
+        "lambda": 0.25,
+        "val_mae": 38.0
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 8,
@@ -230,9 +338,18 @@
       "vol_threshold": 0.028
     },
     "SOLUSD": {
-      "sma": { "k": 6, "val_mae": 4.5 },
-      "wma": { "k": 6, "val_mae": 3.7 },
-      "ema": { "lambda": 0.3, "val_mae": 3.8 },
+      "sma": {
+        "k": 6,
+        "val_mae": 4.5
+      },
+      "wma": {
+        "k": 6,
+        "val_mae": 3.7
+      },
+      "ema": {
+        "lambda": 0.3,
+        "val_mae": 3.8
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 6,
@@ -240,9 +357,18 @@
       "vol_threshold": 0.038
     },
     "XRPUSD": {
-      "sma": { "k": 6, "val_mae": 0.022 },
-      "wma": { "k": 6, "val_mae": 0.018 },
-      "ema": { "lambda": 0.3, "val_mae": 0.019 },
+      "sma": {
+        "k": 6,
+        "val_mae": 0.022
+      },
+      "wma": {
+        "k": 6,
+        "val_mae": 0.018
+      },
+      "ema": {
+        "lambda": 0.3,
+        "val_mae": 0.019
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 6,
@@ -250,9 +376,18 @@
       "vol_threshold": 0.035
     },
     "BARUSD": {
-      "sma": { "k": 5, "val_mae": 0.08 },
-      "wma": { "k": 5, "val_mae": 0.065 },
-      "ema": { "lambda": 0.35, "val_mae": 0.068 },
+      "sma": {
+        "k": 5,
+        "val_mae": 0.08
+      },
+      "wma": {
+        "k": 5,
+        "val_mae": 0.065
+      },
+      "ema": {
+        "lambda": 0.35,
+        "val_mae": 0.068
+      },
       "recommendation": "flat_ema",
       "round1_method": "ema",
       "k": 5,
@@ -260,5 +395,273 @@
       "vol_threshold": 0.055
     }
   },
-  "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds — Claude will retune after Round 1 trades."
+  "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds \u2014 Claude will retune after Round 1 trades.",
+  "last_round_summary": {
+    "round": 2,
+    "total_trades": 14,
+    "successful_trades": 14,
+    "failed_trades": 0,
+    "total_profit": -196.38,
+    "regime": "stable",
+    "models_used": [
+      "stable_WMA_k10",
+      "stable_WMA_k8",
+      "stable_WMA_k5",
+      "stable_WMA_k6"
+    ],
+    "trades_by_result": {
+      "profitable": 3,
+      "loss": 1,
+      "breakeven": 10
+    },
+    "trades_by_asset_class": {
+      "forex": 8,
+      "crypto": 6
+    },
+    "best_trade": {
+      "symbol": "BTCUSD",
+      "profit": 39.94,
+      "side": "buy"
+    },
+    "worst_trade": {
+      "symbol": "EURUSD",
+      "profit": -320.32,
+      "side": "sell"
+    },
+    "notable_events": [
+      "EURUSD sell position resulted in significant loss of -320.32",
+      "Two BTCUSD trades (one buy, one sell) each contributed +39.94 profit",
+      "10 out of 14 trades closed at breakeven (0.0 profit)",
+      "All trades executed successfully with retcode 10009"
+    ],
+    "edge_ranking": [
+      {
+        "symbol": "BTCUSD",
+        "regime": "stable",
+        "win_prob": 0.5455,
+        "samples": 2,
+        "kelly_edge": 0.3182
+      },
+      {
+        "symbol": "USDJPY",
+        "regime": "stable",
+        "win_prob": 0.5238,
+        "samples": 1,
+        "kelly_edge": 0.2857
+      },
+      {
+        "symbol": "USDCHF",
+        "regime": "stable",
+        "win_prob": 0.5238,
+        "samples": 1,
+        "kelly_edge": 0.2857
+      },
+      {
+        "symbol": "EURUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "GBPUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "AUDUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "USDCAD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "EURCHF",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "EURGBP",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "BARUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "ETHUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      },
+      {
+        "symbol": "SOLUSD",
+        "regime": "stable",
+        "win_prob": 0.4762,
+        "samples": 1,
+        "kelly_edge": 0.2143
+      }
+    ],
+    "my_edge": [
+      {
+        "symbol": "BTCUSD",
+        "regime": "stable",
+        "win_prob": 0.5455,
+        "samples": 2,
+        "kelly_edge": 0.3182
+      },
+      {
+        "symbol": "USDJPY",
+        "regime": "stable",
+        "win_prob": 0.5238,
+        "samples": 1,
+        "kelly_edge": 0.2857
+      },
+      {
+        "symbol": "USDCHF",
+        "regime": "stable",
+        "win_prob": 0.5238,
+        "samples": 1,
+        "kelly_edge": 0.2857
+      }
+    ]
+  },
+  "edge_stats": {
+    "EURUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "GBPUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "USDJPY": {
+      "stable": {
+        "wins": 1,
+        "losses": 0,
+        "samples": 1,
+        "win_prob_shrunk": 0.5238
+      }
+    },
+    "USDCHF": {
+      "stable": {
+        "wins": 1,
+        "losses": 0,
+        "samples": 1,
+        "win_prob_shrunk": 0.5238
+      }
+    },
+    "AUDUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "USDCAD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "EURCHF": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "EURGBP": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "BTCUSD": {
+      "stable": {
+        "wins": 2,
+        "losses": 0,
+        "samples": 2,
+        "win_prob_shrunk": 0.5455
+      }
+    },
+    "BARUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "ETHUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    },
+    "SOLUSD": {
+      "stable": {
+        "wins": 0,
+        "losses": 1,
+        "samples": 1,
+        "win_prob_shrunk": 0.4762
+      }
+    }
+  },
+  "validated": {
+    "USDCAD": {
+      "expert": "volatile",
+      "method": "momentum",
+      "window": 40,
+      "win_prob": 0.4783,
+      "payoff_ratio": 1.3009,
+      "sharpe": 0.3675,
+      "profit_factor": 1.1928,
+      "num_trades": 23
+    },
+    "BTCUSD": {
+      "expert": "stable",
+      "method": "ema",
+      "lambda": 0.05,
+      "win_prob": 0.3824,
+      "payoff_ratio": 1.7168,
+      "sharpe": 0.1605,
+      "profit_factor": 1.0626,
+      "num_trades": 34
+    }
+  }
 }
