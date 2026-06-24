@@ -1,414 +1,397 @@
-# Quanthack Trading System — Build Specification
+# Quanthack Trading System
 
-**Purpose:** This document is a build-ready spec for an engineering agent (Cursor) to implement. It defines architecture, math, data contracts, and sponsor integrations for the Quanthack AI Trading Competition (4-day horizon, 15-min equity snapshots, 15 instruments: 8 FX, 2 metals, 5 crypto).
+**Competition:** Quanthack AI Trading Competition — 4-day horizon, 15-min cycles, 15 instruments (8 FX, 2 metals, 5 crypto), $1 M demo equity on MetaTrader 5.
 
----
-
-## 1. System Overview
-
-A regime-routed multi-agent trading system:
-
-```
-                    ┌─────────────────────┐
-                    │   Regime Agent       │
-                    │   (Nemotron-3-Ultra)  │
-                    │  vol classification  │
-                    └─────────┬───────────┘
-                  volatile ───┴─── stable
-                    │                  │
-          ┌─────────▼──────┐   ┌──────▼─────────┐
-          │ Volatile Expert │   │ Stable Expert   │
-          │ TG(TCN/Transf.) │   │ SMA→WMA→EMA     │
-          │ (crypto, mostly)│   │ (FX, mostly)    │
-          └─────────┬──────┘   └──────┬─────────┘
-                    │ direction only   │
-                    └────────┬─────────┘
-                             ▼
-                ┌────────────────────────────┐
-                │  Stage 1.5 — Sizing/Risk    │
-                │  • Fractional Kelly (edge)  │
-                │  • Reefing (vol scaling)    │
-                │  • Lee shore (margin head)  │
-                │  • Heave-to (no trade) ─────┼──► stand aside
-                └────────────┬───────────────┘
-                             ▼ survivable size
-                    OrderIntent (Pydantic)
-                             ▼
-                  Logfire (trace + validate)
-                             ▼
-              Claude API (round-end report + "my edge")
-                             ▼
-              Nemotron (re-tune regime thresholds,
-                         EMA λ, GNN window size)
-                             ▼
-              Edge stats → next round's Kelly fraction
-```
-
-Routing is **per-instrument, per-cycle** — not a one-time assignment. An FX pair can flip to the volatile expert during a news event, and vice versa.
+**Scoring:** `Final Score = 70% × Return Rank + 15% × Drawdown Rank + 10% × Sharpe Rank + 5% × Risk Discipline`
 
 ---
 
-## 2. Stage 0 — Regime Agent
+## 1. Architecture Overview
 
-**Model:** Nemotron-3-Ultra (self-hosted, or via Northflank L4 GPU if local inference is required).
+```
+MT5 historical bars (250 × 15-min per symbol)
+                │
+                ▼
+     ┌──────────────────────┐
+     │  Validated-Edge Gate │  ◄── config/params.json → "validated" key
+     │  skip if not proven  │      (written by run_pnl_backtest.py)
+     └──────────┬───────────┘
+                │ proven symbols only
+                ▼
+     ┌──────────────────────────────────┐
+     │  Deterministic Expert Routing    │
+     │  (no Nemotron/regime call for    │
+     │   validated symbols — rule is    │
+     │   fixed by the backtest result)  │
+     │                                  │
+     │  volatile rule ──► VolatileExpert│  momentum / visibility-graph
+     │  stable rule   ──► StableExpert  │  EMA / SMA / WMA
+     └──────────────────┬───────────────┘
+                        │ directional signal + ATR stops
+                        ▼
+          ┌─────────────────────────────┐
+          │  Stage 1.5 — Sizing/Risk    │
+          │  • Kelly (measured edge)    │
+          │  • Reefing (vol scaling)    │
+          │  • Lee shore (margin check) │
+          │  • Heave-to ────────────────┼──► stand aside
+          └─────────────┬───────────────┘
+                        │ survivable lot size
+                        ▼
+               OrderIntent (Pydantic)
+                        │
+                        ▼
+           MT5Client.submit_order()
+           (filling-mode auto-retry:
+            FOK → IOC → RETURN)
+                        │
+                        ▼
+         Logfire trace + trade_log.json
+                        │
+                 (at round-end / Ctrl+C)
+                        ▼
+          run_round_end_feedback()
+          • Claude claude-sonnet-4-5 report
+          • edge_stats (realized win-rate)
+          • find_edge() top Kelly combos
+          • gnn_window re-tune
+                        │
+                        ▼
+          params.json updated for next round
+```
 
-**Input features (per instrument, computed every cycle):**
-- Realized volatility: rolling std-dev of returns over last 20 bars (NOT Sharpe ratio — Sharpe is an output metric for scoring, not a regime-detection input, since it requires returns you haven't generated yet)
-- Trend slope: short EMA minus long EMA (regime hint, trending vs ranging)
-- ATR (Average True Range) as secondary volatility confirmation
-
-**Output:** `{instrument, regime: "volatile" | "stable", confidence}`
-
-**Routing rule (default, tunable):**
-- `regime = "volatile"` if rolling vol > pair-specific 70th percentile (estimated from training data, see Section 5)
-- else `regime = "stable"`
-
-**Build note for Cursor:** This is a classification call, not a generative one — keep the Nemotron prompt/schema minimal and deterministic. Log every regime decision (instrument, features, output) to Logfire.
+**Key design shift (Jun 2026):** The system no longer routes every symbol through a Nemotron regime classifier every 15 minutes. Validated symbols are routed directly to their proven rule. Unvalidated symbols are skipped entirely. This change came after discovering the original system was losing money because the signal was never validated for profitability — only for forecast accuracy.
 
 ---
 
-## 3. Stage 1 — Volatile Expert (crypto-leaning)
+## 2. How the Validated-Edge Gate Works
 
-**Source:** Gregnanin et al., "The Statistical Significance of the Inclusion of Graph Neural Networks in the Financial Time Series Forecasting Problem" (arXiv:2605.21192).
+Before any live trading, run:
 
-**Model choice — be precise, this matters:** The paper does **not** show "GNN beats baseline" universally. Statistically robust improvement (significant across RMSE/MAE/MAPE/MASE, all three horizons) only held for:
-- `TG(TCN)` — Time-Geometric model with TCN backbone
-- `TG(Transformer)` — Time-Geometric model with Transformer backbone
-
-Build **both**, A/B them in backtest, ship whichever wins out-of-sample. Do not default to LSTM/GRU GNN variants — paper's own pairwise tests (Table 2) showed inconsistent/non-significant results there.
-
-**Architecture (Section 4 of paper):**
-1. **Time Component:** TCN or Transformer over feature matrix `Xt` (Close, Open, High, Low, Volume) → `X̃_TIME`
-2. **Geometric Component:** Visibility graph (`ts2vg` package) over last `m` closes → adjacency matrix `At` → GCN layers → LSTM → `X̃_GRAPH`
-3. **Fully Connected Component:** `X̃_TIME + X̃_GRAPH` (+ optional skip connection to raw `Xt`) → FC stack → prediction
-
-**Critical adaptation — paper used DAILY bars, you have 15-MIN bars:**
-- Use a **small `m`** (graph window) — start at m=20–40, not the paper's m=100, to control GCN compute and latency per decision cycle
-- Treat the architecture as ported, not validated, at this timeframe. Backtest before trusting it live.
-
-**Visibility graph algorithm (for Cursor to implement or import via `ts2vg`):**
-Two points `(sᵢ*, i)` and `(sⱼ*, j)` are connected if every intermediate point `(sₖ*, k)` satisfies:
+```powershell
+$env:PYTHONUTF8=1; python scripts/run_pnl_backtest.py
 ```
-sₖ* < sⱼ* + (sⱼ* − sᵢ*) · (j−k)/(j−i)
-```
-Direction (undirected vs left-to-right) is a hyperparameter — paper found both used across different backbones (see Appendix C tables), so leave it tunable.
+
+This script:
+1. Pulls 6,000 M15 bars per symbol from MT5.
+2. Estimates round-trip cost from the live spread (`symbol_info.spread × point`) plus a commission buffer.
+3. Grid-searches SMA/WMA/EMA/momentum rules on the **train split (70%)**, selects the best by in-sample Sharpe.
+4. Reports **out-of-sample (30%)** metrics: return, win rate, profit factor, Sharpe, max drawdown.
+5. Marks a combo as **validated** only if OOS Sharpe > 0 AND profit factor > 1 after costs.
+6. Writes the survivors to `config/params.json` under `"validated"`.
+
+**Current validated set (Jun 24 2026 backtest on ~6000 M15 bars):**
+
+| Symbol | Rule | Win rate | Payoff | OOS Sharpe | OOS PF |
+|--------|------|---------|--------|-----------|--------|
+| USDCAD | momentum w=40 | 48% | 1.30 | 0.37 | 1.19 |
+| BTCUSD | EMA λ=0.05 | 38% | 1.72 | 0.16 | 1.06 |
+
+Everything else — EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, EURGBP, XAUUSD, XAGUSD, ETHUSD, SOLUSD, XRPUSD, BARUSD — was rejected. That is the honest result: most signals have no edge after costs.
+
+**Caveat:** Both validated edges are thin (Sharpe 0.16–0.37 on 23–34 OOS trades). They could be noise. Re-run the backtest periodically as MT5 history grows.
 
 ---
 
-## 3.5 Stage 1.5 — Sizing/Risk Node (The Missing Piece)
+## 3. Stage 0 — Regime Classification (Legacy / Optional)
 
-**Source story:** *Trading in Two Waters* — "in calm water you optimize for return; in rough water you optimize for survival." The experts decide *what/which direction*; this node decides *how much*, or whether to trade at all. It is the reefing, sea-room, and heave-to half of the voyage.
+The original Nemotron-based regime classifier is still present but only fires in the **legacy path** (when no `validated` set exists in `params.json`). It classifies each symbol as `volatile` or `stable` using:
 
-**Sources for the math:** Ziemba & MacLean, *Using the Kelly Criterion for Investing* (2011); Lillo, Mazzarisi & Tsaknaki, *Tackling estimation risk in Kelly investing using options* (2025); Chopra & Ziemba (1993) on estimation error.
+- Rolling volatility (20-bar std-dev of returns)
+- Trend slope (short EMA − long EMA)
+- ATR
 
-**Where it sits:** between each expert's directional signal and `OrderIntent`. Implemented in `src/quanthack/risk/sizing.py` as `SizingRiskNode`, wired in `pipeline.py` as the `Stage1_5_sizing` span.
+With the validated-edge gate active, the regime classifier is bypassed for proven symbols — the backtest already determined which expert to use per symbol.
 
-### What it does
-
-1. **Fractional Kelly sizing.** For a stop/target trade the payoff ratio `B = RR_RATIO` and the bet fraction is the Kelly log-optimal `f* = p − q/B`. We bet **half-Kelly** (`kelly_fraction: 0.5`) by default — full Kelly is "the most risky utility one should ever consider" and is growth-security dominated above `f*`.
-
-2. **Estimation-risk handling (this is the key adaptation).** Kelly is dominated by error in the *mean/edge*, not variance (Chopra–Ziemba: errors in means matter ~20× more; ~100× for log investors). So we:
-   - Shrink the win-probability `p` toward a conservative prior (`prior_win_prob: 0.5`) with a pseudo-count (`prior_strength: 20`). Low-sample edges cannot drive large bets.
-   - Bet only a fraction of Kelly. This is the practical analogue of the options paper's robust "convex combination of two Kelly portfolios" — we cannot literally buy a European option on the MT5 spot instruments, so we approximate its estimation-risk robustness via shrinkage + fractional Kelly. (See honest caveat in Section 13.)
-
-3. **Reefing (volatility scaling).** Size is multiplied by `min(1, target_vol / rolling_vol)`, floored at `reef_floor`. When the sea gets violent, cut sail.
-
-4. **Lee shore (margin headroom).** If the stop distance × leverage approaches the `stop_out_pct` (0.30) margin stop-out, size is shrunk so the *stop* fires before a margin liquidation.
-
-5. **Heave-to (no trade).** Returns `action="heave_to"` (no order) when: no Kelly edge (`f* ≤ 0`), regime confidence below `min_confidence` (anti-whipsaw band at the volatile/stable boundary), a storm (`rolling_vol > storm_vol_multiple × target`), or the per-round drawdown budget is exhausted.
-
-### Per-round reset (competition rule)
-
-Sharpe, Max Drawdown, and Risk Discipline reset at **10PM daily** at the start of each round (we are on round 2 of 5). The node tracks a **per-round high-water mark** and stops opening new risk once intra-round drawdown exceeds `per_round_drawdown_fraction` (4%). `run_live.py` detects the 10PM rollover, runs the round-end report for the finished round, and calls `pipeline.start_new_round()` to reset the high-water mark.
-
-### Config
-
-All knobs live under `sizing:` in `config/defaults.yaml`. Per-(symbol, regime) realized edge lives in `config/params.json` under `edge_stats`, refreshed each round-end.
+To run with Nemotron explicitly:
+```powershell
+python scripts/run_live.py --nemotron
+```
+This adds ~$0.50–$2/day in NVIDIA API costs and is no longer needed for validated symbols.
 
 ---
 
-## 4. Stage 2 — Stable Expert (FX-leaning)
+## 4. Stage 1 — Volatile Expert
 
-**Source:** Hyndman, "Moving Averages" (2009).
+`src/quanthack/agents/volatile_expert.py`
 
-**Critical constraint — read carefully before building:** Hyndman's paper covers **two-sided** centered MAs (smoothing, needs future data) and **one-sided** MAs (forecasting, uses only past data). **Only one-sided MAs are valid for live trading.** Do not implement 2×4 MA, Spencer, Henderson, or any centered/double moving average for the live signal — they require `y_{t+j}` for j > 0, which doesn't exist yet in live trading.
+Uses a visibility-graph momentum signal:
+1. Compute the **natural visibility graph** (`ts2vg.NaturalVG`) over the last `window` closes.
+2. Graph density (edge count / max edges) as a momentum amplifier.
+3. `signal = window_return × (0.5 + density)` — combines graph connectivity with short momentum.
+4. `signal > 0 → buy`, `signal < 0 → sell`.
 
-**Round-based escalation (per competition's 3 elimination rounds):**
+Window size is per-symbol from `params.json["gnn_window"]`, retuned by round-end feedback (clamped to 10–60).
 
-| Round | Method | Formula | Purpose |
-|---|---|---|---|
-| Round 1 | SMA | ŷ = 1/(k+1) · Σ_{j=0}^{k} y_{t−j} | Baseline, establish noise floor |
-| Round 2 | WMA | ŷ = Σ aⱼ y_{t−j}, Σaⱼ=1, front-loaded weights | Faster reaction, still smooth |
-| Round 3 | EMA | aⱼ = λ(1−λ)^j | Most reactive; λ tuned from Rounds 1–2 logs |
-
-**Before committing to this schedule:** backtest whether running EMA from Round 1 onward simply outperforms the escalation. Build both as selectable strategies; let backtest data decide, don't assume escalation has inherent value.
-
-**λ selection:** Don't fit to a single decimal. Use a small discrete grid per pair, validated out-of-sample:
-```
-λ ∈ {0.05, 0.10, 0.15, 0.20}
-```
-Calmer pairs (EUR/CHF, USD/CHF) → bias toward low λ. Higher-beta pairs (GBP/USD) → may tolerate higher λ. Tune per-pair, not globally.
+**When it fires:** validated symbols where `"expert": "volatile"` in the validated set (currently USDCAD uses momentum w=40).
 
 ---
 
-## 5. Backtesting Requirement (before live deployment)
+## 5. Stage 2 — Stable Expert
 
-You have **1 month of FX training data** (~2,000–2,900 15-min bars). Use it for:
-1. **Parameter fitting** (k for SMA/WMA, λ for EMA) — split ~70/30 train/validation, grid search, pick by out-of-sample error, not in-sample fit
-2. **Regime threshold calibration** — compute the 70th-percentile rolling-vol cutoff per pair from this data, this feeds Stage 0
-3. **Round-schedule validation** — confirm SMA→WMA→EMA escalation actually beats flat EMA before committing
-4. **Known-event check** — flag whether the training month contained major macro events (NFP, central bank decisions) that may not recur during the actual 4-day competition window; don't over-fit to one-off volatility spikes
+`src/quanthack/agents/stable_expert.py`
 
-No equivalent backtest dataset is confirmed for crypto in this conversation — if none exists, the volatile expert ships with wider/more conservative initial parameters and gets tuned live during Round 1 via the feedback loop (Section 6), explicitly treating Round 1 as a calibration period for that leg.
+Hyndman one-sided moving averages (forecasting only — no centred/two-sided MAs):
 
----
+| Method | Formula |
+|--------|---------|
+| SMA | `ŷ = mean(y[t-k : t])` |
+| WMA | `ŷ = Σ aⱼ y[t-j]`, linearly front-loaded weights |
+| EMA | `ŷ = λ·yₜ + (1-λ)·ŷ_{t-1}` |
 
-## 6. Stage 3 — Feedback Loop
+Direction: `forecast > current → buy`, else `sell`. Round-based method selection (SMA/WMA/EMA for rounds 1/2/3) is overridden when a validated rule is specified per symbol.
 
-```
-OrderIntent + execution result
-        → Pydantic validation
-        → Logfire trace
-        → (batch, per round-end) → Claude API summarization
-        → Nemotron re-tuning of:
-            - Stage 0 volatility percentile thresholds
-            - Stage 2 λ per pair
-            - Stage 1 GNN window size m (if latency issues observed)
-        → Edge stats (NEW): per-(symbol, regime) realized win-rate with
-          shrinkage → config/params.json `edge_stats` → next round's
-          Stage 1.5 Kelly fraction
-```
-
-**Claude API call (per round-end report):** Summarize the round's trades, flagged anomalies, win/loss by regime, and realized Sharpe/drawdown — feed this structured summary (not raw logs) into Nemotron's next-round tuning prompt. Keep this a single, schema-constrained JSON output so Nemotron's input is deterministic.
-
-**"Find my edge" (NEW):** `find_edge()` ranks every (symbol, regime) by its shrunk fractional-Kelly edge and surfaces the top combos as `my_edge` in the summary. This answers "where am I actually winning?" and is the input that most improves Kelly sizing next round. Realized P&L is pulled from MT5 closed-deal history (`MT5Client.closed_pnl`) at round-end; without it, edge cannot be computed (see Section 13).
+**λ grid per symbol (from P&L backtest):**
+- Calmer pairs (EURCHF, USDCHF): bias toward low λ (0.05–0.10)
+- Higher-beta pairs (BTCUSD): may tolerate higher λ (0.25–0.35)
+- Currently validated: BTCUSD uses λ=0.05
 
 ---
 
-## 7. Order Schema & Risk Discipline (both agents, shared)
+## 6. Stage 1.5 — Sizing/Risk Node
 
-```python
-from pydantic import BaseModel, Field, field_validator
-from typing import Literal, Optional
-import logfire
+`src/quanthack/risk/sizing.py`
 
-logfire.configure()
+Sits between the directional signal and order submission. Translates direction into a survivable size, or returns `heave_to` (no trade).
 
-class OrderIntent(BaseModel):
-    symbol: str
-    side: Literal["buy", "sell"]
-    size: float = Field(gt=0)
-    stop_loss: float = Field(gt=0)
-    take_profit: Optional[float] = None
-    regime: Literal["volatile", "stable"]
-    model_used: str  # e.g. "TG(TCN)_m20", "EMA_lambda_0.15"
-    round: int        # 1, 2, or 3 — for audit trail
+### Kelly sizing (now using measured edge)
 
-    @field_validator("stop_loss")
-    @classmethod
-    def stop_must_protect(cls, v, info):
-        # Enforce stop distance is sane vs 30x leverage cap and 30% stop-out level.
-        # Reject orders where stop distance would breach margin call risk
-        # before normal price action could trigger the stop.
-        return v
-
-logfire.instrument_pydantic()  # auto-trace every OrderIntent creation + validation failure
+```
+full_kelly  = p − q/b
+fractional  = max(0, full_kelly) × kelly_fraction   # half-Kelly by default
+size        = default_lot × min(kelly_multiple, max_lot_multiple)
 ```
 
-Every order — successful or rejected — should be traceable in Logfire. This is your strongest lever against the competition's **Risk Discipline (5%)** score component and protects against the kind of execution-layer bug that tanks Sharpe/MaxDD independent of strategy quality.
+Where:
+- `p` = shrunk win probability from **validated OOS stats** (not regime confidence — that was the old bug)
+- `b` = measured payoff ratio from validated OOS stats
+- Shrinkage: `p_shrunk = (wins + prior_strength × 0.5) / (samples + prior_strength)` — Bayesian prior pull toward 0.5 prevents small samples driving large bets
+
+### Heave-to gates (no trade)
+
+| Gate | Condition |
+|------|-----------|
+| No edge | `full_kelly ≤ 0` |
+| Low confidence | `confidence < min_confidence (0.55)` — anti-whipsaw band |
+| Storm | `rolling_vol > storm_vol_multiple (4×) × regime target` |
+| Round drawdown exhausted | intra-round drawdown ≥ 4% of round high-water |
+
+### Reefing (volatility scaling)
+
+`reef_factor = min(1, target_vol / rolling_vol)`, floored at 0.2. Cut sail when the sea gets rough.
+
+### Lee shore (margin headroom)
+
+`lee_factor = min(1, stop_out_pct / (sl_pct × leverage))`. Shrinks size so the stop-loss fires before a broker margin liquidation.
+
+### Current sizing config
+
+```yaml
+# config/defaults.yaml
+sizing:
+  kelly_fraction: 0.5
+  baseline_risk_fraction: 0.01
+  max_lot_multiple: 2.0          # hard cap at 2× default_lot
+  min_samples: 10
+  prior_win_prob: 0.5
+  prior_strength: 20
+  reef_floor: 0.2
+  storm_vol_multiple: 4.0
+  per_round_drawdown_fraction: 0.04
+  stop_out_pct: 0.30
+  target_vol:
+    stable: 0.0008
+    volatile: 0.004
+```
+
+```
+# .env
+DEFAULT_LOT=0.02
+MAX_LEVERAGE=30
+```
+
+Typical result for a validated symbol with thin edge (p≈0.48, b≈1.3): size ≈ 0.04 lots.
 
 ---
 
-## 8. Sponsor Connectivity — What to Actually Wire Up
+## 7. Execution Layer
 
-| Sponsor | What it's for | Integration point |
-|---|---|---|
-| **Anthropic API ($50 credit)** | Round-end report generation, regime summarization | Stage 3 — single `/v1/messages` call per round-end, JSON-schema-constrained output, model `claude-sonnet-4-6` |
-| **Pydantic + Logfire ($50 credit)** | Type-safe `OrderIntent`, full execution tracing | `logfire.configure()` at startup; `logfire.instrument_pydantic()` for auto-tracing; tag spans by `regime` and `round` for round-end queries |
-| **Doubleword (via Pydantic AI gateway / Logfire)** | Cheaper/faster inference for high-frequency Stage 0 regime calls | Route Stage 0 classification calls through Doubleword if Nemotron-Ultra latency is too high for 15-min cycle cadence; keep Stage 3 (low-frequency, high-stakes) on direct Claude API |
-| **Northflank ($100 credit)** | 24/5 uptime for the live bot | Deploy the full pipeline (Stages 0–3) as a long-running service; a crash mid-round = frozen positions = uncontrolled drawdown, so prioritize this over local dev convenience early |
-| **Dedicated L4 GPU** | Self-hosted Nemotron-3-Ultra inference | Only request if self-hosting Nemotron; not needed if using a hosted Nemotron endpoint or routing Stage 0 through Doubleword instead |
-| **Cursor Ultra** | Implementation velocity | Use for backtesting script iteration and the build itself — not a strategy input |
+`src/quanthack/execution/mt5_client.py`
 
-### Logfire setup checklist for Cursor
-1. `pip install logfire pydantic --break-system-packages`
-2. `logfire.configure(token=<project_token>)` at process start
-3. Wrap all three agent decision points (`Stage0_decision`, `Stage1_predict`, `Stage2_predict`) in `with logfire.span(...)` blocks tagged with `instrument`, `regime`, `round`
-4. `logfire.instrument_pydantic()` once, globally, to auto-capture `OrderIntent` validation
-5. At round-end, query Logfire for the round's spans, pass structured summary into the Claude API call (Section 6)
+### Order submission
 
----
+- Builds MT5 `TRADE_ACTION_DEAL` request with ATR-based SL/TP.
+- **Filling-mode auto-retry:** tries FOK (0) → IOC (1) → RETURN (2) in order, stops at the first one the broker accepts, and caches the working mode per symbol. Fixes `retcode=10030` (Unsupported filling mode) on metals/crypto.
+- Per-symbol filling mode cache (`_filling_cache`) — after the first successful fill, subsequent cycles go direct.
 
-## 9. Build Order (suggested sequence for Cursor)
+### No position stacking
 
-1. `OrderIntent` schema + Logfire wiring (Section 7) — do this first, everything else logs through it
-2. Backtesting harness for Stage 2 (SMA/WMA/EMA grid search) using the 1-month FX data
-3. Stage 2 live implementation (round-switchable strategy)
-4. Stage 1 — implement `ts2vg` visibility graph + GCN + TCN/Transformer backbone (start with one backbone, add the second once the pipeline runs end-to-end)
-5. Stage 0 regime classifier (can start as a simple percentile-threshold rule before adding Nemotron)
-6. Stage 3 feedback loop (Claude API summarization → Nemotron re-tune)
-7. Northflank deployment + uptime monitoring
+`has_open_position(symbol)` checks whether this magic number already holds an open position. If yes, the order is skipped. Exits are handled by each position's TP/SL.
+
+### Volume clamping
+
+`_clamp_volume` rounds lot size to the broker's `volume_step`, caps at `volume_max`, floors at `volume_min`.
 
 ---
 
-## 10. Fallback Strategy — Circuit Breaker
+## 8. Round-End Feedback Loop
 
-**Trigger condition:** If any agent (A/B test variant, GNN expert, or MA expert) produces a **drawdown exceeding 100,000 USD notional** (10% of the 1,000,000 starting equity) on the live MT5 account, the system must **halt that agent immediately** and fall back to the simplest possible logic below. This is a hard circuit breaker, not a soft warning — implement it as code, not as a manual checklist.
+Triggered automatically at Ctrl+C, or at 10PM daily (competition round rollover):
 
-**Fallback logic (EUR/CHF, simple buy-low/sell-high via SMA):**
-- Compute a single SMA (e.g., k=20 bars, tune later — this is a fallback, not a strategy to optimize under pressure)
-- `price < SMA → buy` (price is "low" relative to recent average)
-- `price > SMA → sell` (price is "high" relative to recent average)
-- No leverage beyond 1:5 in fallback mode regardless of competition's 30x cap — fallback's entire purpose is capital preservation, not performance
-- Fixed, small position size — do not scale size based on conviction/confidence scores from the failed agent
-- Stop-loss still mandatory via `OrderIntent` (Section 7) — fallback mode does not bypass risk discipline, it tightens it
-
-**Implementation note for Cursor:** Build this as `FallbackAgent` — a separate, minimal class with no dependency on Nemotron, Claude API, or the GNN/MA experts. It must be able to run even if every other component (API keys, GPU, network calls to sponsors) fails. This is your last line of defense, so keep its dependency surface as close to zero as possible.
-
-```python
-class FallbackAgent:
-    """Capital-preservation mode. No external API calls. No leverage beyond 1:5."""
-    def __init__(self, symbol: str = "EURCHF", k: int = 20):
-        self.symbol = symbol
-        self.k = k
-
-    def decide(self, prices: list[float]) -> OrderIntent | None:
-        if len(prices) < self.k:
-            return None
-        sma = sum(prices[-self.k:]) / self.k
-        current = prices[-1]
-        side = "buy" if current < sma else "sell"
-        return OrderIntent(
-            symbol=self.symbol,
-            side=side,
-            size=0.01,  # fixed micro-lot, not scaled
-            stop_loss=current * (0.995 if side == "buy" else 1.005),
-            regime="stable",
-            model_used="fallback_sma20",
-            round=0,  # 0 reserved for fallback/circuit-breaker mode
-        )
+```
+trade_log.json
+      │
+      ├──► Claude claude-sonnet-4-5 → structured round summary
+      │
+      ├──► _enrich_with_pnl() → MT5 closed-deal P&L merged in
+      │
+      ├──► compute_edge_stats() → per-(symbol, regime) win-rate (with shrinkage)
+      │
+      ├──► find_edge() → top Kelly-edge combos ("where am I winning?")
+      │
+      └──► params.json updated:
+            - edge_stats (→ Kelly sizing next round)
+            - last_round_summary
+            - gnn_window (retuned, clamped 10–60)
 ```
 
-**Circuit breaker monitor (pseudocode, run every cycle):**
-```python
-if account_equity < (1_000_000 - 100_000):
-    disable_agent(current_active_agent)
-    activate(FallbackAgent(symbol="EURCHF"))
-    logfire.warn("circuit_breaker_triggered", equity=account_equity)
+`edge_stats` is distinct from `validated` — it accumulates from real closed trades. `validated` comes from the offline P&L backtest. Both feed into `_win_prob` in the sizing node (validated OOS stats take priority if samples ≥ `min_samples`).
+
+---
+
+## 9. Competition Configuration
+
+| Parameter | Value | Location |
+|-----------|-------|---------|
+| `DEFAULT_LOT` | 0.02 | `.env` |
+| `MAX_LEVERAGE` | 30 | `.env` |
+| `LIVE_TRADING` | true | `.env` |
+| `COMPETITION_ROUND` | 2 | `.env` |
+| `RR_RATIO` | 2.0 | `.env` |
+| `ATR_SL_MULTIPLIER` | 1.5 | `.env` |
+| `max_lot_multiple` | 2.0 | `config/defaults.yaml` |
+| `per_round_drawdown_fraction` | 4% | `config/defaults.yaml` |
+| Loop interval | 15 min | `scripts/run_live.py` |
+| Round reset time | 22:00 daily | `scripts/run_live.py` |
+
+---
+
+## 10. How to Run
+
+### Smoke test (before every live session)
+```powershell
+$env:PYTHONUTF8=1; python scripts/smoke_test.py
+```
+
+### Re-run the P&L backtest (after accumulating more MT5 history)
+```powershell
+$env:PYTHONUTF8=1; python scripts/run_pnl_backtest.py
+# Options: --forex-only  --bars 8000  --no-write  --min-sharpe 0.2
+```
+
+### Live trading (real orders, validated symbols only)
+```powershell
+python scripts/run_live.py
+```
+
+### Live trading with Nemotron (legacy path for non-validated symbols)
+```powershell
+python scripts/run_live.py --nemotron
+```
+
+### Demo / dry-run (no real orders)
+```powershell
+python scripts/run_live.py --demo
+```
+
+### Single cycle and exit
+```powershell
+python scripts/run_live.py --once --demo
+```
+
+### Forex only
+```powershell
+python scripts/run_live.py --forex-only
+```
+
+Stop at any time with Ctrl+C — trade log is saved and the round-end report runs automatically before MT5 disconnects.
+
+---
+
+## 11. Circuit Breaker
+
+`src/quanthack/risk/circuit_breaker.py`
+
+Triggers if equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` (default: $1M − $100K = $900K). When active:
+
+- All expert routing is bypassed.
+- `FallbackAgent` (EURCHF, SMA k=20, fixed 0.01 lots) takes over.
+- No API calls, no Nemotron, no scaling — capital preservation only.
+- Logs `circuit_breaker_triggered` to Logfire.
+
+---
+
+## 12. Instruments in Scope
+
+```
+FX (8):     EURUSD  GBPUSD  USDJPY  USDCHF  AUDUSD  USDCAD  EURCHF  EURGBP
+Metals (2): XAUUSD  XAGUSD
+Crypto (5): BTCUSD  ETHUSD  SOLUSD  XRPUSD  BARUSD
+```
+
+Defined in `config/instruments.yaml`. MetaTrader 5 symbol names are mapped in `MT5Client._build_symbol_map`.
+
+---
+
+## 13. Project Structure
+
+```
+quant-hack-mp/
+├── config/
+│   ├── defaults.yaml         # Strategy knobs (sizing, ATR, EMA grids)
+│   ├── instruments.yaml      # In-scope symbols
+│   └── params.json           # Runtime: vol thresholds, validated edge, edge_stats
+├── data/
+│   ├── backtests/            # P&L backtest reports (JSON, timestamped)
+│   └── trade_logs/           # Per-session trade logs (JSON, timestamped)
+├── scripts/
+│   ├── run_live.py           # Main live/demo runner
+│   ├── run_pnl_backtest.py   # Real P&L backtest + edge selection
+│   ├── run_backtest.py       # Legacy MAE-based param search (kept for comparison)
+│   ├── smoke_test.py         # Pre-flight architecture verification (12 sections)
+│   └── extract_data.py       # Build parquet cache from training zip
+└── src/quanthack/
+    ├── agents/
+    │   ├── regime.py          # Percentile + Nemotron regime classifiers
+    │   ├── stable_expert.py   # SMA / WMA / EMA signal
+    │   ├── volatile_expert.py # Visibility-graph momentum signal
+    │   └── fallback.py        # Circuit-breaker fallback (EURCHF SMA)
+    ├── backtest/
+    │   ├── pnl_backtest.py    # Real P&L simulation (NEW: replaces MAE objective)
+    │   └── stage2_grid.py     # Legacy MAE grid (kept for regime threshold tuning)
+    ├── data/
+    │   ├── features.py        # rolling_vol, ATR, trend_slope, EMA
+    │   └── loader.py          # Parquet → 15-min OHLCV bars
+    ├── execution/
+    │   └── mt5_client.py      # MT5 connect/submit/close (filling-mode retry)
+    ├── feedback/
+    │   └── round_end.py       # Claude report, edge_stats, find_edge
+    ├── risk/
+    │   ├── circuit_breaker.py
+    │   ├── sizing.py          # Kelly + reefing + lee shore + heave-to
+    │   └── stops.py           # ATR-based SL/TP construction
+    ├── config.py              # Settings dataclass (loads .env + YAML)
+    ├── pipeline.py            # Orchestrates one 15-min cycle
+    └── schemas.py             # Pydantic: OrderIntent, TradeResult, EdgeStats, etc.
 ```
 
 ---
 
-## 11. MetaTrader 5 Integration
+## 14. Honest Caveats
 
-MT5's official Python API (`MetaTrader5` package) only works **on Windows**, or on Linux/Mac via Wine — confirm which environment your Northflank deployment uses before assuming this connects directly. If your trading infra is Linux-only (likely, given Northflank), you have two realistic paths:
-
-**Path A — Direct (Windows host or Wine):**
-```bash
-pip install MetaTrader5 --break-system-packages
-```
-```python
-import MetaTrader5 as mt5
-
-mt5.initialize(
-    path="C:/Program Files/MetaTrader 5/terminal64.exe",  # adjust to your install
-    login=<your_account_number>,
-    password=<your_password>,
-    server=<broker_server_name>,  # e.g. "Quanthack-Server" or whatever the comp issues
-)
-
-# Submit an order built from your OrderIntent
-def submit_order(order: OrderIntent):
-    symbol_info = mt5.symbol_info(order.symbol)
-    request = {
-        "action": mt5.TRADE_ACTION_DEAL,
-        "symbol": order.symbol,
-        "volume": order.size,
-        "type": mt5.ORDER_TYPE_BUY if order.side == "buy" else mt5.ORDER_TYPE_SELL,
-        "sl": order.stop_loss,
-        "tp": order.take_profit or 0.0,
-        "deviation": 10,
-        "magic": 20260621,
-        "comment": order.model_used,
-        "type_time": mt5.ORDER_TIME_GTC,
-        "type_filling": mt5.ORDER_FILLING_IOC,
-    }
-    result = mt5.order_send(request)
-    logfire.info("mt5_order_result", retcode=result.retcode, order=order.model_dump())
-    return result
-```
-
-**Path B — Bridge service (recommended if your pipeline runs on Linux/Northflank):**
-Run a thin Windows VM or Windows container with only the MT5 terminal + a small FastAPI wrapper around `MetaTrader5`, exposing `/order`, `/positions`, `/equity` endpoints. Your Linux-based agent pipeline calls this bridge over HTTP instead of importing `MetaTrader5` directly. This decouples your Nemotron/Claude/Logfire stack (which has no Windows dependency) from the one component that does.
-
-**Credentials handling:**
-- Never hardcode `login`/`password`/`server` in code that gets committed — load from environment variables or a secrets manager
-- Add a `.gitignore` (see Section 13) before your first commit, not after
-
-**Equity polling for the circuit breaker (Section 10):**
-```python
-account_info = mt5.account_info()
-current_equity = account_info.equity
-```
-Poll this every cycle and feed it directly into the circuit breaker check — don't compute equity yourself from your own trade log, since slippage/swap/commission on the real MT5 account can diverge from your internal bookkeeping, and the breaker needs to react to the account's *actual* number.
-
----
-
-## 12. Repo Hygiene — `.gitignore`
-
-Add this at repo root **before the first commit**:
-
-```gitignore
-# Secrets / credentials
-.env
-*.env
-secrets/
-mt5_credentials.*
-
-# Sponsor API keys
-.anthropic_key
-.logfire_token
-.nemotron_key
-
-# MT5 local files
-*.ini
-terminal64.exe
-MQL5/
-
-# Python
-__pycache__/
-*.pyc
-.venv/
-venv/
-
-# Logs / local data
-*.log
-data/raw/
-data/training/
-
-# This README — keep placeholders only in git; put real credentials in .env
-# (see .gitignore)
-```
-
-**Note:** this README currently has no real credentials — only placeholders (`<your_account_number>`, etc.). Store live secrets in `.env` (gitignored), not in this file.
-
----
-
-## 13. Open Items / Honest Caveats to Carry Forward
-
-- Neither source paper validates 15-minute-bar performance — both used daily data. Treat Round 1 live performance as calibration, not confirmation.
-- No backtest dataset confirmed for crypto — volatile expert launches with conservative defaults.
-- GNN model choice should remain A/B (TCN vs Transformer backbone) until backtest data picks a winner — don't hardcode one.
-- SMA→WMA→EMA round escalation is a design choice, not a paper-derived recommendation — validate it beats flat EMA before relying on it.
-
-### Honest caveats on the Stage 1.5 Kelly sizing node
-
-- **The options paper's exact mechanism is NOT implemented, and cannot be here.** Lillo–Mazzarisi–Tsaknaki (2025) achieve estimation-risk robustness by adding a *European option* to the asset set and taking a convex combination of two Kelly portfolios. We trade FX/metals/crypto **spot** through MT5 — there is no option instrument in scope, so we cannot reproduce their construction literally. What we *did* take from the paper is its conclusion: Kelly is fragile to edge mis-estimation, so we robustify with (a) win-probability **shrinkage** toward a prior and (b) **fractional (half) Kelly**. That is a faithful adaptation of the principle, not the paper's specific option overlay. Calling it "the options method" would be dishonest; calling it "estimation-risk-robust fractional Kelly" is accurate.
-
-- **Does Nemotron re-tuning the regime threshold help the Kelly estimation risk? Only indirectly, and it is NOT the main lever.** Kelly's dominant estimation error is in the **edge** (win probability / mean), not in the regime threshold (Chopra–Ziemba: mean errors dominate ~20:1, ~100:1 for log investors). Re-tuning the vol threshold changes *which expert fires*, which improves the *purity* of the regime the edge is estimated within — a second-order benefit. The first-order lever for Kelly is feeding **accurate realized per-(symbol, regime) win-rate and payoff** back into the edge estimate (the new `edge_stats` loop) and keeping the bet fractional. So: useful, but do not expect threshold re-tuning alone to fix Kelly sizing.
-
-- **Edge requires realized P&L, which needs MT5 deal history.** The in-memory trade log only records order *acceptance*, not *outcome*. `closed_pnl()` reads MT5 closed-deal profit at round-end; it returns **per-symbol aggregate** P&L, so we attribute the symbol's net sign to its trades — an approximation. Per-order outcome attribution (matching each close to its open) would be more accurate and is a future improvement.
-
-- **Default sizing can hit the 5× lot cap on confidence alone** when no `edge_stats` exist yet (early rounds). This is intentional but aggressive; lower `max_lot_multiple` or raise `prior_strength` in `config/defaults.yaml` if you want a more conservative Round 2.
-
-- **Lot sizing is broker-agnostic and relative**, not a precise dollar-risk calc — `default_lot` is treated as the bet at `baseline_risk_fraction` of equity, scaled by the Kelly multiple. Precise dollar sizing would require per-symbol contract/pip-value specs from MT5.
+- **Validated edge is thin.** OOS Sharpe 0.16–0.37 on 23–34 trades is weak and may be noise. The system trades only these symbols because trading everything else was provably net-negative after costs — not because these are proven winners.
+- **15-min bars were not validated in source papers.** Both the TG(TCN) paper and Kelly criterion literature used daily bars. All parameters are adapted, not confirmed.
+- **No crypto training data was available.** BTCUSD validated via MT5 live history only (~6000 bars of recent data). More history = better confidence.
+- **Kelly is only as good as the edge estimate.** Win probability and payoff come from the P&L backtest OOS stats, shrunk toward 0.5 with a Bayesian prior. Chopra–Ziemba: errors in means dominate Kelly error ~20:1. Sizing will remain conservative until many more real trades accumulate in `edge_stats`.
+- **The options-paper Kelly mechanism is not implemented.** Lillo–Mazzarisi–Tsaknaki (2025) use a European option overlay for estimation-risk robustness. We cannot do that on MT5 spot instruments. The adaptation used here (shrinkage + fractional Kelly) is the practical equivalent of the principle, not a literal port.
+- **Re-run the backtest regularly.** Run `run_pnl_backtest.py` after each round to incorporate the new MT5 history. The validated set may expand or contract as more data accumulates.

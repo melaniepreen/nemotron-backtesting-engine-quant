@@ -40,7 +40,7 @@ def summarize_round_with_claude(trades: list[dict], round_num: int, settings: Se
             f"Round: {round_num}. Trades: {json.dumps(trades[:200])}"
         )
         message = client.messages.create(
-            model="claude-sonnet-4-20250514",
+            model="claude-sonnet-4-5",
             max_tokens=1024,
             messages=[{"role": "user", "content": prompt}],
         )

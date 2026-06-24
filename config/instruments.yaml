@@ -5,12 +5,12 @@ fx_pairs:
   - USDCHF
   - AUDUSD
   - USDCAD
-  - EURCHF
+  # - EURCHF   # excluded: mean-reversion rule buys into its persistent downtrend
   - EURGBP
 
-metals:
-  - XAUUSD
-  - XAGUSD
+# metals:
+#   - XAUUSD
+#   - XAGUSD
 
 crypto:
   - BTCUSD
@@ -19,4 +19,4 @@ crypto:
   - XRPUSD
   - BARUSD
 
-fallback_symbol: EURCHF
+fallback_symbol: BTCUSD

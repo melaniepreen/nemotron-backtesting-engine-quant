@@ -102,10 +102,9 @@ def test_config():
 
     s = Settings.load()
     assert s.fx_pairs, "fx_pairs is empty — check config/instruments.yaml"
-    assert s.metals, "metals list is empty"
     assert s.crypto, "crypto list is empty"
-    assert len(s.fx_pairs) == 8, f"Expected 8 FX pairs, got {len(s.fx_pairs)}: {s.fx_pairs}"
-    assert len(s.metals) == 2, f"Expected 2 metals, got {len(s.metals)}: {s.metals}"
+    assert len(s.fx_pairs) == 7, f"Expected 7 FX pairs (EURCHF excluded), got {len(s.fx_pairs)}: {s.fx_pairs}"
+    assert len(s.metals) == 0, f"Expected 0 metals (disabled), got {len(s.metals)}: {s.metals}"
     assert len(s.crypto) == 5, f"Expected 5 crypto, got {len(s.crypto)}: {s.crypto}"
     assert s.params, "params.json is empty — has run_backtest.py been run?"
     assert "vol_thresholds" in s.params, "vol_thresholds missing from params.json"

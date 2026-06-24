@@ -56,7 +56,7 @@ class Settings:
     fx_pairs: list[str] = field(default_factory=list)
     metals: list[str] = field(default_factory=list)
     crypto: list[str] = field(default_factory=list)
-    fallback_symbol: str = "EURCHF"
+    fallback_symbol: str = "EURUSD"
     defaults: dict[str, Any] = field(default_factory=dict)
     params: dict[str, Any] = field(default_factory=dict)
 
@@ -107,7 +107,7 @@ class Settings:
             fx_pairs=instruments.get("fx_pairs", []),
             metals=instruments.get("metals", []),
             crypto=instruments.get("crypto", []),
-            fallback_symbol=instruments.get("fallback_symbol", "EURCHF"),
+            fallback_symbol=instruments.get("fallback_symbol", "EURUSD"),
             defaults=defaults,
             params=params,
         )
