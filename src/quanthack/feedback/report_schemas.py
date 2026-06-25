@@ -110,3 +110,72 @@ class StrategyReport(BaseModel):
     recommended_risk_posture: RiskPosture
     confidence: float = Field(ge=0, le=1)
     generated_at: datetime
+
+
+# ---------- PRE-LIVE: validation gate briefing (before trading starts) ----------
+class StrategyBucketResult(BaseModel):
+    """One of the two algorithmic strategies run through the same validation gate."""
+
+    bucket_id: Literal["ema", "visibility_geometric"]
+    display_name: str
+    passed_gate: bool
+    selected_for_live: bool = False
+    # Core gate KPIs (profitability-focused, not forecast MAE)
+    insample_pf: float = 0.0
+    insample_p: float = 1.0
+    wf_pf: float = 0.0
+    wf_p: float = 1.0
+    cpcv_prob_positive: float = 0.0
+    cpcv_pbo: float = 1.0
+    dsr: float = 0.0
+    fdr_pass: bool = False
+    reject_reasons: list[str] = Field(default_factory=list)
+    params: dict = Field(default_factory=dict)  # e.g. {"lambda": 0.08} or {"graph_window": 48}
+
+
+class SymbolValidationSummary(BaseModel):
+    symbol: str
+    num_bars: int
+    data_split: str = "3yr in-sample / 1yr blind OOS"
+    buckets: list[StrategyBucketResult] = Field(default_factory=list)
+    live_strategy: Literal["ema", "visibility_geometric", "stand_aside"] = "stand_aside"
+    live_params: dict = Field(default_factory=dict)
+
+
+class ValidationGateKPIs(BaseModel):
+    """Typed quantitative output of run_validation — input to the pre-live briefing."""
+
+    generated_at: datetime
+    profile: str = "finals_24h"
+    data_years: str = "4yr M15 history"
+    symbols_tested: int
+    symbols_cleared: int
+    gate_criteria: dict[str, float | str] = Field(default_factory=dict)
+    fdr_summary: dict = Field(default_factory=dict)
+    per_symbol: list[SymbolValidationSummary] = Field(default_factory=list)
+    validated_manifest: dict = Field(default_factory=dict)
+
+
+class SailingChapter(BaseModel):
+    """One chapter of the sailing-ship narrative for senior leadership."""
+
+    title: str               # e.g. "Charting the Course (In-Sample Optimise)"
+    sea_conditions: str      # market/data metaphor
+    what_the_crew_did: str   # what the gate stage actually did
+    instrument_reading: str  # KPI interpretation in plain language
+    verdict: str             # pass / fail / caution for this stage
+
+
+class PreLiveValidationReport(BaseModel):
+    """Pre-live JSON deliverable — Nemotron narrates; numbers come from ValidationGateKPIs."""
+
+    executive_summary: str
+    sailing_metaphor_intro: str
+    chapters: list[SailingChapter] = Field(default_factory=list)
+    strategy_selection: list[dict] = Field(default_factory=list)  # per-symbol live choice
+    symbols_to_trade: list[str] = Field(default_factory=list)
+    symbols_to_avoid: list[str] = Field(default_factory=list)
+    risk_posture: RiskPosture
+    confidence: float = Field(ge=0, le=1)
+    model_used: str = "local_fallback"
+    generated_at: datetime

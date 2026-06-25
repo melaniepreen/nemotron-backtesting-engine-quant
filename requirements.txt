@@ -8,9 +8,9 @@ pyyaml>=6.0
 python-dotenv>=1.0
 anthropic>=0.40
 httpx>=0.27
-# pydantic-ai>=0.0.14  # OPTIONAL (offline only): typed Nemotron post-round report
-#                      # via the Pydantic AI Gateway. Not needed to trade — the
-#                      # report falls back to a deterministic local builder.
+# pydantic-ai>=0.0.14  # OPTIONAL (offline only): Nemotron pre-live + round-end reports
+#                      # via gateway/doubleword (Logfire-traced). Not needed to trade.
+# fpdf2>=2.7           # OPTIONAL: PDF export for pre-live validation briefing
 # Historical data import
 ccxt>=4.0            # crypto OHLCV from 100+ exchanges (import_crypto_ccxt.py)
 # histdatacom>=1.0   # OPTIONAL: auto-download HistData forex CSVs (import_histdata.py --download)

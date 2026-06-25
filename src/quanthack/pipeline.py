@@ -14,6 +14,7 @@ from typing import Any
 import pandas as pd
 
 from quanthack.agents.stable_expert import EMAExpert
+from quanthack.agents.visibility_expert import VisibilityExpert
 from quanthack.config import Settings, configure_logfire
 from quanthack.data.features import add_features
 from quanthack.execution.mt5_client import MT5Client
@@ -30,6 +31,7 @@ class TradingPipeline:
         configure_logfire(settings)
         self.mt5 = MT5Client(settings)
         self.expert = EMAExpert(settings)
+        self.visibility_expert = VisibilityExpert(settings)
         self.sizer = FixedFractionSizer(settings)
         self.circuit_breaker = CircuitBreaker(settings)
         self.trade_log: list[dict[str, Any]] = []
@@ -125,12 +127,22 @@ class TradingPipeline:
             if order:
                 order.symbol = fb_symbol
         else:
-            lam_override = self.validated.get(symbol, {}).get("lambda")
-            order = self.expert.decide(
-                symbol, bars, round_num, self.settings.default_lot,
-                stop_level_points=stop_level, point=point,
-                lam_override=lam_override,
-            )
+            v = self.validated.get(symbol, {})
+            method = v.get("method", "ema")
+            if method == "visibility_geometric":
+                order = self.visibility_expert.decide(
+                    symbol, bars, round_num, self.settings.default_lot,
+                    stop_level_points=stop_level, point=point,
+                    window_override=v.get("window"),
+                    threshold_override=v.get("threshold"),
+                )
+            else:
+                lam_override = v.get("lambda")
+                order = self.expert.decide(
+                    symbol, bars, round_num, self.settings.default_lot,
+                    stop_level_points=stop_level, point=point,
+                    lam_override=lam_override,
+                )
 
         if order is None:
             logger.info("No signal for %s", symbol)

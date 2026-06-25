@@ -73,10 +73,20 @@ def cpcv_validate(
     """Run CPCV and CSCV-PBO on the EMA rule for one symbol's close series."""
     grid = grid or LAM_GRID
     R, lambdas = _config_returns(close, grid, cost)  # (n_configs, T)
+    return cpcv_validate_matrix(R, lambdas, n_groups, test_groups, embargo_pct)
+
+
+def cpcv_validate_matrix(
+    R: np.ndarray,
+    config_labels: list,
+    n_groups: int = 8,
+    test_groups: int = 2,
+    embargo_pct: float = 0.01,
+) -> CPCVResult:
+    """CPCV + PBO on a pre-built (n_configs × T) return matrix."""
     T = R.shape[1]
     if T < n_groups * 4:
-        # Not enough data for a meaningful combinatorial split.
-        return CPCVResult(0.0, 0, 0.0, 0.0, 1.0, grid[0])
+        return CPCVResult(0.0, 0, 0.0, 0.0, 1.0, float(config_labels[0]) if config_labels else 0.0)
 
     blocks = _contiguous_blocks(T, n_groups)
     embargo = max(1, int(round(embargo_pct * T)))
@@ -102,10 +112,10 @@ def cpcv_validate(
         best = int(np.argmax(is_perf))
         oos = float(R[best, test_idx].sum())
         oos_returns.append(oos)
-        chosen_lambdas.append(lambdas[best])
+        chosen_lambdas.append(config_labels[best])
 
     if not oos_returns:
-        return CPCVResult(0.0, 0, 0.0, 0.0, 1.0, grid[0])
+        return CPCVResult(0.0, 0, 0.0, 0.0, 1.0, float(config_labels[0]) if config_labels else 0.0)
 
     arr = np.asarray(oos_returns)
     prob_positive = float((arr > 0).mean())

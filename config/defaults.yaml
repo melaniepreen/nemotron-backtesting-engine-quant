@@ -31,6 +31,12 @@ donchian:
   insample_perm: 200
   wf_perm: 100
 
+visibility_geometric:
+  default_window: 48          # M15 bars (~12h) — overridden by validation per symbol
+  default_threshold: 0.50     # normalised avg degree: structured vs choppy seas
+  window_grid: [32, 48, 64]
+  threshold_grid: [0.40, 0.50, 0.60]
+
 # ---------------------------------------------------------------------------
 # FINALS profile (24h, cumulative-compounding, blinded leaderboard).
 # Scoring = 70% ReturnRank + 15% DrawdownRank + 10% Sharpe(15m-equity)Rank

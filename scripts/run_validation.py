@@ -45,9 +45,44 @@ from quanthack.backtest.mcpt import (
     strategy_returns,
     validate_symbol,
 )
+from quanthack.backtest.visibility_mcpt import (
+    _grid as vg_grid,
+    cpcv_validate_visibility,
+    strategy_returns as vg_strategy_returns,
+    validate_symbol_visibility,
+)
 from quanthack.config import Settings, configure_logfire
 from quanthack.execution.mt5_client import MT5Client
 from quanthack.risk.stops import pip_size
+
+
+def _horse_race_score(entry: dict) -> tuple[float, float]:
+    return (float(entry.get("wf_pf", 0)), float(entry.get("cpcv_prob_positive", 0)))
+
+
+def _finals_reasons(
+    mcpt_passed: bool,
+    mcpt_reason: str,
+    fdr_ok: bool,
+    combined_p: float,
+    cpcv_res,
+    dsr_res: dict | None,
+    min_prob: float,
+    max_pbo: float,
+    min_dsr: float,
+) -> list[str]:
+    reasons: list[str] = []
+    if not mcpt_passed:
+        reasons.append(mcpt_reason)
+    if not fdr_ok:
+        reasons.append(f"fails BH-FDR (combined p={combined_p:.3f})")
+    if cpcv_res is None or cpcv_res.prob_positive < min_prob:
+        reasons.append(f"CPCV P(positive)={getattr(cpcv_res, 'prob_positive', 0.0):.2f} < {min_prob}")
+    if cpcv_res is None or cpcv_res.pbo > max_pbo:
+        reasons.append(f"PBO={getattr(cpcv_res, 'pbo', 1.0):.2f} > {max_pbo}")
+    if dsr_res is None or dsr_res.get("dsr", 0) <= min_dsr:
+        reasons.append(f"DSR={(dsr_res or {}).get('dsr', 0.0):.2f} <= {min_dsr}")
+    return reasons
 
 try:
     import logfire
@@ -156,8 +191,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="4-stage MCPT strategy validation")
     parser.add_argument("--symbol", type=str, default=None, help="Validate one symbol only")
     parser.add_argument("--symbols", type=str, default=None, help="Comma-separated symbols (e.g. BTCUSD,EURGBP)")
-    parser.add_argument("--method", type=str, default="ema", choices=("ema", "donchian", "both"),
-                        help="Validation engine: ema, donchian, or both")
+    parser.add_argument("--method", type=str, default="both",
+                        choices=("ema", "visibility_geometric", "both", "donchian"),
+                        help="Strategy bucket(s): ema, visibility_geometric, both (horse-race), or legacy donchian")
     parser.add_argument("--forex-only", action="store_true", help="FX pairs only")
     parser.add_argument("--crypto-only", action="store_true", help="Crypto only")
     parser.add_argument("--bars", type=int, default=20000, help="Cached M15 bars to pull (when --days is not used)")
@@ -176,14 +212,16 @@ def main() -> None:
                         help="Apply the FINALS guards (CPCV P(positive), DSR, PBO, BH-FDR). Default on.")
     parser.add_argument("--no-finals-gate", dest="finals_gate", action="store_false",
                         help="EMA-only legacy gate (in-sample + walk-forward MCPT, net PF>1).")
+    parser.add_argument("--no-pre-live-report", action="store_true",
+                        help="Skip Nemotron/local pre-live briefing (JSON+PDF) after validation.")
     args = parser.parse_args()
 
-    if args.method in ("donchian", "both") and not _DONCHIAN_AVAILABLE:
-        logger.warning(
-            "Donchian engine unavailable (donchian_mcpt module not present) — "
-            "falling back to --method ema."
-        )
-        args.method = "ema"
+    if args.method == "donchian" and not _DONCHIAN_AVAILABLE:
+        logger.warning("Donchian engine unavailable — use ema, visibility_geometric, or both.")
+        args.method = "both"
+
+    run_ema = args.method in ("ema", "both")
+    run_vg = args.method in ("visibility_geometric", "both")
 
     settings = Settings.load()
     configure_logfire(settings)
@@ -227,9 +265,9 @@ def main() -> None:
 
     report: dict = {"generated": datetime.now().isoformat(), "config": vars(args), "symbols": {}}
     validated: dict = {}
-    # When the finals gate is on, EMA survivors are decided AFTER the loop so the
-    # Benjamini-Hochberg FDR can correct across all symbols at once.
+    # When the finals gate is on, survivors are decided AFTER the loop (FDR + horse-race).
     ema_pending: dict = {}
+    vg_pending: dict = {}
 
     for symbol in symbols:
         # Priority: imported deep history > MT5 live feed > legacy training parquet.
@@ -255,7 +293,7 @@ def main() -> None:
         sym_result: dict = {}
         sym_validated: dict = {}
 
-        if args.method in ("ema", "both"):
+        if run_ema:
             with _span("validate_ema", symbol=symbol, num_bars=len(close)):
                 result = validate_symbol(
                     close, symbol, cost=cost,
@@ -315,7 +353,76 @@ def main() -> None:
                     "wf_p": round(result.wf_p, 4),
                 }
 
-        if args.method in ("donchian", "both"):
+                }
+
+        if run_vg:
+            with _span("validate_visibility_geometric", symbol=symbol, num_bars=len(close)):
+                v_result = validate_symbol_visibility(
+                    close, symbol, cost=cost,
+                    train=args.train, step=args.step,
+                    insample_perm=min(50, args.insample_perm),
+                    wf_perm=min(30, args.wf_perm),
+                    alpha=args.alpha,
+                )
+            sym_result["visibility_geometric"] = v_result.to_dict()
+
+            v_cpcv = None
+            v_dsr = None
+            if args.finals_gate:
+                with _span("cpcv_visibility", symbol=symbol):
+                    v_cpcv = cpcv_validate_visibility(
+                        close, cost=cost, n_groups=cpcv_groups,
+                        test_groups=cpcv_test_groups, embargo_pct=cpcv_embargo,
+                    )
+                v_trials = [
+                    sharpe_per_obs(vg_strategy_returns(close, w, t, cost))
+                    for w, t in vg_grid()
+                ]
+                v_best = vg_strategy_returns(
+                    close, v_result.insample_window, v_result.insample_threshold, cost,
+                )
+                v_dsr = deflated_sharpe_ratio(v_best, v_trials)
+                sym_result["visibility_geometric"]["cpcv"] = v_cpcv.to_dict()
+                sym_result["visibility_geometric"]["dsr"] = v_dsr
+
+            v_flag = "PASS" if v_result.passed else "reject"
+            if args.finals_gate and v_cpcv is not None and v_dsr is not None:
+                logger.info(
+                    "%-8s VG  w=%3d t=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f | "
+                    "CPCV P+=%.2f PBO=%.2f DSR=%.2f -> %s",
+                    symbol, v_result.insample_window, v_result.insample_threshold,
+                    v_result.insample_pf, v_result.insample_p,
+                    v_result.wf.get("profit_factor", 0.0), v_result.wf_p,
+                    v_cpcv.prob_positive, v_cpcv.pbo, v_dsr["dsr"], v_flag,
+                )
+            else:
+                logger.info(
+                    "%-8s VG  w=%3d t=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f -> %s",
+                    symbol, v_result.insample_window, v_result.insample_threshold,
+                    v_result.insample_pf, v_result.insample_p,
+                    v_result.wf.get("profit_factor", 0.0), v_result.wf_p, v_flag,
+                )
+
+            if args.finals_gate:
+                vg_pending[symbol] = {
+                    "result": v_result,
+                    "cpcv": v_cpcv,
+                    "dsr": v_dsr,
+                    "combined_p": max(v_result.insample_p, v_result.wf_p),
+                }
+            elif v_result.passed:
+                sym_validated["visibility_geometric"] = {
+                    "expert": "visibility",
+                    "method": "visibility_geometric",
+                    "window": v_result.insample_window,
+                    "threshold": v_result.insample_threshold,
+                    "insample_pf": round(v_result.insample_pf, 4),
+                    "insample_p": round(v_result.insample_p, 4),
+                    "wf_pf": v_result.wf.get("profit_factor", 0.0),
+                    "wf_p": round(v_result.wf_p, 4),
+                }
+
+        if args.method == "donchian":
             open_ = bars["open"].to_numpy(dtype=float)
             high = bars["high"].to_numpy(dtype=float)
             low = bars["low"].to_numpy(dtype=float)
@@ -346,67 +453,103 @@ def main() -> None:
 
         report["symbols"][symbol] = sym_result
 
-        if args.method == "both" and len(sym_validated) > 1:
-            ema_wf_sh = sym_result.get("ema", {}).get("walk_forward", {}).get("sharpe", 0.0)
-            don_wf_sh = sym_result.get("donchian", {}).get("walk_forward", {}).get("sharpe", 0.0)
-            winner = "donchian" if don_wf_sh > ema_wf_sh else "ema"
+        if not args.finals_gate and args.method == "both" and len(sym_validated) > 1:
+            winner = max(sym_validated, key=lambda m: sym_validated[m].get("wf_pf", 0))
             validated[symbol] = sym_validated[winner]
             validated[symbol]["horse_race_winner"] = winner
-        elif args.method == "both" and sym_validated:
+        elif not args.finals_gate and sym_validated:
             validated[symbol] = next(iter(sym_validated.values()))
-        elif args.method == "donchian" and "donchian" in sym_validated:
+        elif not args.finals_gate and args.method == "donchian" and "donchian" in sym_validated:
             validated[symbol] = sym_validated["donchian"]
-        elif args.method == "ema" and "ema" in sym_validated:
+        elif not args.finals_gate and args.method == "ema" and "ema" in sym_validated:
             validated[symbol] = sym_validated["ema"]
+        elif not args.finals_gate and args.method == "visibility_geometric" and "visibility_geometric" in sym_validated:
+            validated[symbol] = sym_validated["visibility_geometric"]
 
     if mt5_ok:
         client.shutdown()
 
-    # ---- FINALS gate: Benjamini-Hochberg FDR across symbols + CPCV/PBO/DSR ----
-    if args.finals_gate and ema_pending:
-        combined_ps = {s: d["combined_p"] for s, d in ema_pending.items()}
-        fdr_pass = benjamini_hochberg(combined_ps, alpha=fdr_alpha)
-        report["fdr"] = {
-            "alpha": fdr_alpha,
-            "combined_p": {s: round(p, 4) for s, p in combined_ps.items()},
-            "passes_fdr": fdr_pass,
-        }
-        for sym, d in ema_pending.items():
-            r = d["result"]
-            cp = d["cpcv"]
-            ds = d["dsr"]
-            reasons: list[str] = []
-            if not r.passed:
-                reasons.append(r.reason)
-            if not fdr_pass.get(sym, False):
-                reasons.append(f"fails BH-FDR (combined p={d['combined_p']:.3f})")
-            if cp is None or cp.prob_positive < min_prob:
-                reasons.append(f"CPCV P(positive)={getattr(cp, 'prob_positive', 0.0):.2f} < {min_prob}")
-            if cp is None or cp.pbo > max_pbo:
-                reasons.append(f"PBO={getattr(cp, 'pbo', 1.0):.2f} > {max_pbo}")
-            if ds is None or ds["dsr"] <= min_dsr:
-                reasons.append(f"DSR={(ds or {}).get('dsr', 0.0):.2f} <= {min_dsr}")
+    # ---- FINALS gate: BH-FDR per bucket + horse-race winner per symbol ----
+    if args.finals_gate and (ema_pending or vg_pending):
+        report["fdr"] = {}
+        finalists: dict[str, dict[str, dict]] = {}  # symbol -> method -> validated entry
 
-            passed_finals = not reasons
-            report["symbols"].setdefault(sym, {}).setdefault("ema", {})["finals_gate"] = {
-                "passed": passed_finals,
-                "fdr_pass": fdr_pass.get(sym, False),
-                "reasons": reasons,
+        if ema_pending:
+            ema_ps = {s: d["combined_p"] for s, d in ema_pending.items()}
+            ema_fdr = benjamini_hochberg(ema_ps, alpha=fdr_alpha)
+            report["fdr"]["ema"] = {
+                "alpha": fdr_alpha,
+                "combined_p": {s: round(p, 4) for s, p in ema_ps.items()},
+                "passes_fdr": ema_fdr,
             }
-            if passed_finals:
-                validated[sym] = {
-                    "expert": "stable",
-                    "method": "ema",
-                    "gate": "finals",
-                    "lambda": r.insample_lambda,
-                    "insample_pf": round(r.insample_pf, 4),
-                    "insample_p": round(r.insample_p, 4),
-                    "wf_pf": r.wf.get("profit_factor", 0.0),
-                    "wf_p": round(r.wf_p, 4),
-                    "cpcv_prob_positive": round(cp.prob_positive, 4),
-                    "cpcv_pbo": round(cp.pbo, 4),
-                    "dsr": ds["dsr"],
+            for sym, d in ema_pending.items():
+                r = d["result"]
+                reasons = _finals_reasons(
+                    r.passed, r.reason, ema_fdr.get(sym, False), d["combined_p"],
+                    d["cpcv"], d["dsr"], min_prob, max_pbo, min_dsr,
+                )
+                passed = not reasons
+                report["symbols"].setdefault(sym, {}).setdefault("ema", {})["finals_gate"] = {
+                    "passed": passed, "fdr_pass": ema_fdr.get(sym, False), "reasons": reasons,
                 }
+                if passed:
+                    cp, ds = d["cpcv"], d["dsr"]
+                    finalists.setdefault(sym, {})["ema"] = {
+                        "expert": "stable",
+                        "method": "ema",
+                        "gate": "finals",
+                        "lambda": r.insample_lambda,
+                        "insample_pf": round(r.insample_pf, 4),
+                        "insample_p": round(r.insample_p, 4),
+                        "wf_pf": r.wf.get("profit_factor", 0.0),
+                        "wf_p": round(r.wf_p, 4),
+                        "cpcv_prob_positive": round(cp.prob_positive, 4),
+                        "cpcv_pbo": round(cp.pbo, 4),
+                        "dsr": ds["dsr"],
+                    }
+
+        if vg_pending:
+            vg_ps = {s: d["combined_p"] for s, d in vg_pending.items()}
+            vg_fdr = benjamini_hochberg(vg_ps, alpha=fdr_alpha)
+            report["fdr"]["visibility_geometric"] = {
+                "alpha": fdr_alpha,
+                "combined_p": {s: round(p, 4) for s, p in vg_ps.items()},
+                "passes_fdr": vg_fdr,
+            }
+            for sym, d in vg_pending.items():
+                r = d["result"]
+                reasons = _finals_reasons(
+                    r.passed, r.reason, vg_fdr.get(sym, False), d["combined_p"],
+                    d["cpcv"], d["dsr"], min_prob, max_pbo, min_dsr,
+                )
+                passed = not reasons
+                report["symbols"].setdefault(sym, {}).setdefault("visibility_geometric", {})["finals_gate"] = {
+                    "passed": passed, "fdr_pass": vg_fdr.get(sym, False), "reasons": reasons,
+                }
+                if passed:
+                    cp, ds = d["cpcv"], d["dsr"]
+                    finalists.setdefault(sym, {})["visibility_geometric"] = {
+                        "expert": "visibility",
+                        "method": "visibility_geometric",
+                        "gate": "finals",
+                        "window": r.insample_window,
+                        "threshold": r.insample_threshold,
+                        "insample_pf": round(r.insample_pf, 4),
+                        "insample_p": round(r.insample_p, 4),
+                        "wf_pf": r.wf.get("profit_factor", 0.0),
+                        "wf_p": round(r.wf_p, 4),
+                        "cpcv_prob_positive": round(cp.prob_positive, 4),
+                        "cpcv_pbo": round(cp.pbo, 4),
+                        "dsr": ds["dsr"],
+                    }
+
+        for sym, methods in finalists.items():
+            if len(methods) == 1:
+                validated[sym] = next(iter(methods.values()))
+            else:
+                winner = max(methods, key=lambda m: _horse_race_score(methods[m]))
+                validated[sym] = methods[winner]
+                validated[sym]["horse_race_winner"] = winner
 
     report["validated"] = validated
     out_dir = settings.root_dir / "data" / "backtests"
@@ -430,6 +573,14 @@ def main() -> None:
                     f"IS sh={v.get('insample_sharpe', 0):.2f} (p={v.get('insample_p', 0):.3f})  "
                     f"WF sh={v.get('wf_sharpe', 0):.2f} (p={v.get('wf_p', 0):.3f})"
                 )
+            elif v.get("method") == "visibility_geometric":
+                print(
+                    f"  {sym:8s} VG  w={v.get('window', 0):3d} t={v.get('threshold', 0):.2f}  "
+                    f"IS pf={v.get('insample_pf', 0):.2f} (p={v.get('insample_p', 0):.3f})  "
+                    f"WF pf={v.get('wf_pf', 0):.2f} (p={v.get('wf_p', 0):.3f})  "
+                    f"CPCV P+={v.get('cpcv_prob_positive', 0):.2f} "
+                    f"[winner={v.get('horse_race_winner', v.get('method'))}]"
+                )
             elif "cpcv_prob_positive" in v:
                 print(
                     f"  {sym:8s} EMA lam={v['lambda']:.2f}  "
@@ -447,6 +598,22 @@ def main() -> None:
         print("  NONE — no symbol's edge was statistically significant after costs.")
         print("  This is the honest result: do not trade noise. Widen data or stand aside.")
     print(f"\n  Full report: {report_path}")
+
+    # Pre-live briefing: Nemotron narrates gate KPIs (sailing metaphor) for leadership.
+    # Strategy selection stays algorithmic — the LLM does NOT pick params or trades.
+    if not args.no_pre_live_report:
+        try:
+            from quanthack.feedback.validation_report import write_pre_live_briefing
+
+            params_path = settings.root_dir / "config" / "params.json"
+            json_brief, pdf_brief = write_pre_live_briefing(
+                report, out_dir, params_path if params_path.exists() else None,
+            )
+            print(f"  Pre-live briefing JSON: {json_brief}")
+            if pdf_brief:
+                print(f"  Pre-live briefing PDF/MD: {pdf_brief}")
+        except Exception as exc:
+            logger.warning("Pre-live briefing skipped: %s", exc)
 
     if not args.no_write:
         params_path = settings.root_dir / "config" / "params.json"
