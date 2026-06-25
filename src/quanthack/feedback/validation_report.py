@@ -9,7 +9,8 @@ WHO DOES WHAT (read this once):
   • Nemotron (offline, via Pydantic AI Gateway / Doubleword) EXPLAINS the gate
     results using a sailing-ship metaphor. It does not choose λ or flip trades.
 
-Routing: REPORT_MODEL=gateway/doubleword:nemotron-3-ultra (Logfire-traced).
+Routing: `REPORT_MODEL=doubleword:<model>` → Doubleword API; falls back to direct
+NVIDIA when only `NEMOTRON_API_KEY` is set. Traced in Logfire.
 Fallback: deterministic local report with the same Pydantic schema.
 """
 
@@ -36,12 +37,7 @@ try:
 except ImportError:
     logfire = None  # type: ignore[assignment]
 
-try:
-    from pydantic_ai import Agent
-except ImportError:
-    Agent = None  # type: ignore[assignment]
-
-MODEL = os.environ.get("REPORT_MODEL", "gateway/doubleword:nemotron-3-ultra")
+from quanthack.feedback.llm_routing import build_report_agent, llm_available, llm_route_label, report_model
 
 _SAILING_INSTRUCTIONS = (
     "You are the captain's log writer for a quant trading desk preparing to sail "
@@ -74,24 +70,11 @@ _SAILING_INSTRUCTIONS = (
 
 
 def _llm_available() -> bool:
-    if Agent is None:
-        return False
-    if MODEL.startswith("gateway/"):
-        return bool(os.environ.get("PYDANTIC_AI_GATEWAY_API_KEY") or os.environ.get("LOGFIRE_TOKEN"))
-    return bool(os.environ.get("NVIDIA_API_KEY") or os.environ.get("NEMOTRON_API_KEY"))
+    return llm_available()
 
 
 def _build_agent():
-    if MODEL.startswith("gateway/"):
-        return Agent(MODEL, output_type=PreLiveValidationReport, instructions=_SAILING_INSTRUCTIONS)
-    from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.providers.openai import OpenAIProvider
-
-    base = os.environ.get("NEMOTRON_BASE_URL", os.environ.get("NVIDIA_BASE_URL", ""))
-    key = os.environ.get("NEMOTRON_API_KEY", os.environ.get("NVIDIA_API_KEY", ""))
-    name = os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra")
-    model = OpenAIChatModel(name, provider=OpenAIProvider(base_url=base, api_key=key))
-    return Agent(model, output_type=PreLiveValidationReport, instructions=_SAILING_INSTRUCTIONS)
+    return build_report_agent(PreLiveValidationReport, _SAILING_INSTRUCTIONS)
 
 
 def build_validation_gate_kpis(validation_report: dict[str, Any]) -> ValidationGateKPIs:
@@ -274,7 +257,7 @@ def generate_pre_live_report(kpis: ValidationGateKPIs) -> PreLiveValidationRepor
                 agent = _build_agent()
                 result = agent.run_sync(kpis.model_dump_json())
                 out = getattr(result, "output", None) or result.data  # type: ignore[attr-defined]
-                out.model_used = MODEL
+                out.model_used = report_model()
                 return out
             except Exception as exc:
                 if logfire is not None:
@@ -286,7 +269,7 @@ def generate_pre_live_report(kpis: ValidationGateKPIs) -> PreLiveValidationRepor
             "pre_live_validation_report",
             symbols_tested=kpis.symbols_tested,
             symbols_cleared=kpis.symbols_cleared,
-            model=MODEL,
+            model=report_model(),
         ):
             return _run()
     return _run()

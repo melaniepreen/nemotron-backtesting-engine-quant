@@ -106,6 +106,11 @@ def main() -> None:
     parser.add_argument("--no-round-end", action="store_true", help="Skip round-end report on exit")
     parser.add_argument("--forex-only", action="store_true", help="Trade FX pairs only (skip metals and crypto)")
     parser.add_argument("--crypto-only", action="store_true", help="Trade crypto only (skip FX and metals)")
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Bypass validated gate; trade with EMA (default lambda if symbol not in params.json)",
+    )
     args = parser.parse_args()
 
     settings = Settings.load()
@@ -132,7 +137,11 @@ def main() -> None:
         symbols = settings.fx_pairs + settings.metals + settings.crypto
 
     def run_once() -> None:
-        results = pipeline.run_cycle(symbols=symbols, dry_run=args.demo or not settings.live_trading)
+        results = pipeline.run_cycle(
+            symbols=symbols,
+            dry_run=args.demo or not settings.live_trading,
+            ignore_validation=args.force,
+        )
         for sym, res in zip(symbols, results):
             if res is None:
                 print(f"{sym}: no signal")

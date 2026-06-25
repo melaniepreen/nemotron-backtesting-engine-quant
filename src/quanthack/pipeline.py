@@ -95,6 +95,7 @@ class TradingPipeline:
         symbol: str,
         dry_run: bool = False,
         round_num: int | None = None,
+        ignore_validation: bool = False,
     ) -> TradeResult | None:
         round_num = round_num or self.settings.competition_round
         equity = self.mt5.get_equity()
@@ -110,9 +111,11 @@ class TradingPipeline:
             point = 0.00001
 
         # Validated-only gate. If we have a validated set, trade nothing outside it.
-        if self.validated and symbol not in self.validated:
+        if not ignore_validation and self.validated and symbol not in self.validated:
             logger.info("Skip %s: not in validated set", symbol)
             return None
+        if ignore_validation and symbol not in self.validated:
+            logger.warning("Force trade %s: bypassing validation gate (EMA + default lambda)", symbol)
 
         bars = self._bars_from_mt5(symbol)
         features = self._features(symbol, bars)
@@ -187,7 +190,12 @@ class TradingPipeline:
         )
         return result
 
-    def run_cycle(self, symbols: list[str] | None = None, dry_run: bool = False) -> list[TradeResult | None]:
+    def run_cycle(
+        self,
+        symbols: list[str] | None = None,
+        dry_run: bool = False,
+        ignore_validation: bool = False,
+    ) -> list[TradeResult | None]:
         symbols = symbols or self.settings.fx_pairs
         # Record the 15-min equity return once per cycle so the vol-targeter and
         # the Sharpe denominator see one sample per M15 bar (not per symbol).
@@ -198,7 +206,11 @@ class TradingPipeline:
         results: list[TradeResult | None] = []
         for symbol in symbols:
             try:
-                results.append(self.run_cycle_for_symbol(symbol, dry_run=dry_run))
+                results.append(
+                    self.run_cycle_for_symbol(
+                        symbol, dry_run=dry_run, ignore_validation=ignore_validation,
+                    )
+                )
             except Exception as exc:
                 logger.exception("Cycle failed for %s: %s", symbol, exc)
                 results.append(None)

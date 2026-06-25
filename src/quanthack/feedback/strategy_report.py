@@ -39,14 +39,7 @@ try:
 except ImportError:
     logfire = None  # type: ignore[assignment]
 
-try:
-    from pydantic_ai import Agent
-except ImportError:
-    Agent = None  # type: ignore[assignment]
-
-
-# Nemotron via the Pydantic AI Gateway (Doubleword access lives here).
-MODEL = os.environ.get("REPORT_MODEL", "gateway/doubleword:nemotron-3-ultra")
+from quanthack.feedback.llm_routing import build_report_agent, llm_available, report_model
 
 _INSTRUCTIONS = (
     "You are a quant post-round analyst for the Quanthack FINALS. "
@@ -61,29 +54,11 @@ _INSTRUCTIONS = (
 
 
 def _llm_available() -> bool:
-    """True only if Pydantic AI is installed AND a model/credential is configured."""
-    if Agent is None:
-        return False
-    if MODEL.startswith("gateway/"):
-        return bool(os.environ.get("PYDANTIC_AI_GATEWAY_API_KEY") or os.environ.get("LOGFIRE_TOKEN"))
-    return bool(os.environ.get("NVIDIA_API_KEY"))
+    return llm_available()
 
 
 def _build_agent():
-    if MODEL.startswith("gateway/"):
-        return Agent(MODEL, output_type=StrategyReport, instructions=_INSTRUCTIONS)
-    # Direct OpenAI-compatible NVIDIA endpoint.
-    from pydantic_ai.models.openai import OpenAIChatModel
-    from pydantic_ai.providers.openai import OpenAIProvider
-
-    model = OpenAIChatModel(
-        os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra"),
-        provider=OpenAIProvider(
-            base_url=os.environ["NVIDIA_BASE_URL"],
-            api_key=os.environ["NVIDIA_API_KEY"],
-        ),
-    )
-    return Agent(model, output_type=StrategyReport, instructions=_INSTRUCTIONS)
+    return build_report_agent(StrategyReport, _INSTRUCTIONS)
 
 
 def _fallback_report(kpis: RoundKPIs) -> StrategyReport:

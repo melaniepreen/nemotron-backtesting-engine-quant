@@ -4,7 +4,17 @@
 
 **Scoring:** `Final Score = 70% × Return Rank + 15% × Drawdown Rank + 10% × Sharpe Rank + 5% × Risk Discipline`
 
-**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. One strategy (EMA), one sizing rule (fixed fraction), and a rigorous 4-stage validation gate. No black boxes, no Kelly, no LLM in the trading loop.
+**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. One strategy (EMA), one sizing rule (fixed fraction), and a rigorous validation gate. No black boxes, no Kelly, **no LLM in the trading loop**.
+
+**LLMs (offline reports only — never place orders):**
+
+| Model | Where | Purpose | Required? |
+|-------|--------|---------|-----------|
+| **None** | `pipeline.py` / `run_live.py` | Live signals = EMA + ATR stops only | — |
+| **Claude** (`ANTHROPIC_API_KEY`) | `feedback/round_end.py` | Short round summary → `params.json["last_round_summary"]` | Optional (local fallback) |
+| **Nemotron 3 Ultra** | `feedback/strategy_report.py`, `feedback/validation_report.py` | Typed post-round / pre-live reports → `last_round_report`, `data/backtests/pre_live_briefing_*` | Optional (local fallback) |
+
+Nemotron is reached via **Pydantic AI** — default route is the **Doubleword gateway** (`PYDANTIC_AI_GATEWAY_API_KEY` + `REPORT_MODEL=doubleword:nvidia/nemotron-3-ultra-550b-a55b`) or direct NVIDIA (`NEMOTRON_API_KEY`). See `docs/SPONSOR_SETUP.md`.
 
 ---
 
@@ -56,7 +66,8 @@
                               │
                        (round-end / Ctrl+C)
                               ▼
-              Claude claude-sonnet-4-5 round summary
+              Claude round summary + optional Nemotron StrategyReport
+              (offline only — params.json last_round_summary / last_round_report)
                               ▼
               Circuit breaker: if equity < $900K → halt,
               fall back to a tiny safe SMA on EURCHF
@@ -214,18 +225,20 @@ MAX_LEVERAGE=30
 
 ---
 
-## 7. Round-End Feedback
+## 7. Round-End Feedback (reports only — no parameter tuning)
 
 Triggered at Ctrl+C or at the 10 PM daily round rollover:
 
 ```
-trade_log.json  ──►  Claude claude-sonnet-4-5  ──►  short JSON summary
-                ──►  MT5 closed-deal P&L merged in
-                ──►  written to params.json "last_round_summary"
+trade_log.json  ──►  MT5 closed-deal P&L merged in
+                ──►  Claude (optional)     ──►  params.json "last_round_summary"
+                ──►  Nemotron (optional)   ──►  params.json "last_round_report"
                 ──►  traced to Logfire
 ```
 
-This is now purely a **report** — there is no Nemotron re-tuning and no Kelly edge_stats loop. Strategy parameters come only from the offline validation run. To improve the strategy, gather more history and re-run `run_validation.py`.
+Neither LLM changes λ, sizing, or which symbols trade. Strategy parameters come **only** from `run_validation.py`. Nemotron/Claude keys are optional — each path falls back to a deterministic local report if the API is missing or times out.
+
+After validation, `run_validation.py` can also emit an optional **pre-live briefing** (`data/backtests/pre_live_briefing_*.json`) narrated by Nemotron over the gate KPIs.
 
 ---
 
@@ -258,17 +271,24 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 
 # 4. Live trading (real orders, validated symbols only)
 .\.venv\Scripts\python.exe scripts/run_live.py
+
+# 5. Close all bot positions (preview first)
+.\.venv\Scripts\python.exe scripts/close_all.py --demo
+.\.venv\Scripts\python.exe scripts/close_all.py
 ```
 
-Other `run_live.py` flags: `--symbol X`, `--forex-only`, `--crypto-only`, `--interval 15`, `--no-round-end`. Stop with Ctrl+C — the trade log is saved and the round-end report runs automatically before MT5 disconnects.
+Other `run_live.py` flags: `--symbol X`, `--force` (bypass validated gate; uses EMA + default λ), `--forex-only`, `--crypto-only`, `--interval 15`, `--no-round-end`. Stop with Ctrl+C — the trade log is saved and the round-end report runs automatically before MT5 disconnects.
+
+Set `LIVE_TRADING=true` in `.env` for real orders; use `--demo` to force dry-run regardless.
 
 ---
 
 ## 10. Instruments in Scope
 
 ```
-FX (8):     EURUSD  GBPUSD  USDJPY  USDCHF  AUDUSD  USDCAD  EURCHF  EURGBP
-Metals (2): XAUUSD  XAGUSD
+FX (7):     EURUSD  GBPUSD  USDJPY  USDCHF  AUDUSD  USDCAD  EURGBP
+            (EURCHF excluded in instruments.yaml — persistent downtrend)
+Metals (2): XAUUSD  XAGUSD   (commented out in instruments.yaml by default)
 Crypto (5): BTCUSD  ETHUSD  SOLUSD  XRPUSD  BARUSD
 ```
 
@@ -309,7 +329,10 @@ quant-hack-mp/
     ├── execution/
     │   └── mt5_client.py      # MT5 connect/submit/close
     ├── feedback/
-    │   └── round_end.py       # Claude round summary (report only)
+    │   ├── round_end.py       # Claude round summary (report only)
+    │   ├── strategy_report.py # Nemotron post-round StrategyReport (optional)
+    │   ├── validation_report.py # Nemotron pre-live briefing (optional)
+    │   └── llm_routing.py     # Doubleword / NVIDIA Nemotron routing
     ├── risk/
     │   ├── circuit_breaker.py
     │   ├── sizing.py          # FixedFractionSizer
@@ -355,6 +378,5 @@ as a final recent-regime sanity check, not as the gate's training set.
 - **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
 - **Validation needs enough history.** The walk-forward needs `train + 2 × step` bars (default 2,500). If MT5 only returns a few hundred bars for a symbol, lower `--train`/`--step` or download more history first (see below).
 - **15-min bars were not validated in any source paper.** The EMA rule and permutation methodology are adapted to this timeframe, not confirmed by literature.
-- **No LLM in the trading loop.** Claude only writes an end-of-round summary. There is no Nemotron and no LangChain — neither would improve a quantitative signal, and both add dependency and failure surface for zero edge.
+- **No LLM in the trading loop.** Orders come only from the validated EMA rule. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live briefings). They do not pick symbols, λ, or lot size.
 - **Re-run validation as history grows.** A symbol that fails on two weeks of data may pass on six months. Re-run `run_validation.py` regularly.
-```

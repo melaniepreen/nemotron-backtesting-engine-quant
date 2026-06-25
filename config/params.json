@@ -397,24 +397,23 @@
   },
   "macro_event_note": "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds \u2014 Claude will retune after Round 1 trades.",
   "last_round_summary": {
-    "round": 2,
-    "orders_submitted": 2,
-    "orders_accepted": 2,
+    "round": 4,
+    "orders_submitted": 1,
+    "orders_accepted": 1,
     "realised_wins": 0,
     "realised_losses": 0,
     "net_profit": 0.0,
     "anomalies": [],
     "win_rate": "N/A (0 closed trades)",
     "key_observations": [
-      "2 sell positions opened (BTCUSD, BARUSD), none closed yet",
-      "Both trades using stable regime classification",
-      "Different EMA lambda parameters (0.30 vs 0.05) across models",
-      "100% order acceptance rate (2/2)"
+      "Single EURGBP buy position opened, not yet closed",
+      "Position sizing: 0.4 lots with 10 pip SL, 20 pip TP (1:2 R/R)",
+      "Stable regime identified, EMA model applied",
+      "No realized P&L yet - position still active"
     ],
     "risk_flags": [
-      "No realized P&L - positions still open or just initiated",
-      "Both positions are short exposure - directionally concentrated",
-      "Unable to assess trade quality without closed positions"
+      "Insufficient trading activity to assess performance",
+      "Open position outcome unknown - awaiting next round data"
     ]
   },
   "edge_stats": {
@@ -515,33 +514,77 @@
       }
     }
   },
-  "validated": {
-    "EURGBP": {
-      "expert": "stable",
-      "method": "ema",
-      "lambda": 0.02,
-      "insample_pf": 1.0211,
-      "insample_p": 0.005,
-      "wf_pf": 1.019,
-      "wf_p": 0.0196
+  "validated": {},
+  "last_round_report": {
+    "summary": "[finals] return 0.00%, max DD 0.00%, 15m Sharpe 0.000 over 1 trades. Flags: Insufficient trading activity to assess performance, Open position outcome unknown - awaiting next round data.",
+    "what_went_wrong": [],
+    "kpi_diagnosis": [
+      {
+        "metric": "return",
+        "assessment": "cumulative 0.00%",
+        "primary_driver": "net edge after costs across validated symbols",
+        "lever": "bounded per-trade risk; only trade FDR/CPCV survivors"
+      },
+      {
+        "metric": "drawdown",
+        "assessment": "max DD 0.00%",
+        "primary_driver": "position concentration + equity-vol spikes",
+        "lever": "tighten per_round_drawdown_cap_pct; diversify into low-vol pairs"
+      },
+      {
+        "metric": "sharpe",
+        "assessment": "15m Sharpe 0.000",
+        "primary_driver": "volatility of the 15-min equity curve",
+        "lever": "vol-target the 15-min equity returns toward target_std"
+      },
+      {
+        "metric": "risk_discipline",
+        "assessment": "flags=2",
+        "primary_driver": "margin proximity / leverage / order conduct",
+        "lever": "keep effective leverage ~3x; de-risk at 250% margin level"
+      }
+    ],
+    "next_actions": [
+      {
+        "action": "Hold effective leverage near 3x (hard cap 5x)",
+        "rationale": "Cumulative compounding makes a stop-out unrecoverable.",
+        "targets_metric": "multiple",
+        "expected_effect": "lower DD, smoother Sharpe, clean discipline",
+        "risk": "slightly lower upside variance",
+        "priority": 1
+      },
+      {
+        "action": "Keep the 15-min equity vol-targeter engaged",
+        "rationale": "Sharpe denominator is the std of 15-min equity returns.",
+        "targets_metric": "sharpe",
+        "expected_effect": "higher non-annualised Sharpe + shallower DD",
+        "risk": "dampened gains in strong trends",
+        "priority": 2
+      },
+      {
+        "action": "Cap crypto risk share <= 15%",
+        "rationale": "Crypto 15-min vol disproportionately hurts Sharpe+DD.",
+        "targets_metric": "drawdown",
+        "expected_effect": "smoother equity",
+        "risk": "less crypto upside",
+        "priority": 3
+      }
+    ],
+    "instrument_recommendations": [
+      {
+        "symbol": "EURGBP",
+        "decision": "keep",
+        "reason": "net_pnl=0, win_rate=0.00, vol_share=0.00"
+      }
+    ],
+    "recommended_risk_posture": {
+      "target_effective_leverage": 3.0,
+      "per_trade_risk_fraction": 0.012,
+      "crypto_allocation_fraction": 0.15,
+      "per_round_drawdown_cap_pct": 0.07,
+      "notes": "Protective finals defaults: protect the compounding base; engineer smooth 15-min equity."
     },
-    "BTCUSD": {
-      "expert": "stable",
-      "method": "ema",
-      "lambda": 0.3,
-      "insample_pf": 1.0186,
-      "insample_p": 0.0299,
-      "wf_pf": 1.0152,
-      "wf_p": 0.0392
-    },
-    "BARUSD": {
-      "expert": "stable",
-      "method": "ema",
-      "lambda": 0.05,
-      "insample_pf": 1.0986,
-      "insample_p": 0.005,
-      "wf_pf": 1.0962,
-      "wf_p": 0.0196
-    }
+    "confidence": 0.55,
+    "generated_at": "2026-06-25T21:16:37.962012Z"
   }
 }

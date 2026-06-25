@@ -27,16 +27,21 @@ and reports use.
 
 Nemotron is **offline only** (pre-live briefing + round-end report). It does **not** trade.
 
-### Option A — Doubleword via Pydantic AI Gateway (recommended, lower token cost)
+### Option A — Doubleword Inference API (recommended for reports)
 
-1. Get **Doubleword** sponsor access → Pydantic AI Gateway credentials.
+1. Get a **Doubleword** API key from [docs.doubleword.ai](https://docs.doubleword.ai/inference-api/creating-an-api-key).
 2. In `.env`:
 
 ```env
-LOGFIRE_TOKEN=...                    # same sponsor stack; traces LLM calls + cost
-PYDANTIC_AI_GATEWAY_API_KEY=...      # Doubleword / gateway key
-REPORT_MODEL=gateway/doubleword:nemotron-3-ultra
+LOGFIRE_TOKEN=...                    # Pydantic Logfire — traces LLM calls + validation
+DOUBLEWORD_API_KEY=...               # Doubleword Inference API (OpenAI-compatible)
+REPORT_MODEL=doubleword:nvidia/nemotron-3-ultra-550b-a55b
 ```
+
+Legacy alias `gateway/doubleword:...` is still accepted but routes through
+`https://api.doubleword.ai/v1`, not the Pydantic AI Gateway.
+
+If you only have `NEMOTRON_API_KEY` (NVIDIA direct), reports fall back automatically.
 
 3. Install optional deps:
 
@@ -130,12 +135,46 @@ run_live.py  → reads params.json → EMAExpert OR VisibilityExpert per symbol 
 
 ---
 
-## Quick verify
+## Quick verify — sponsor smoke test
+
+Run this **before** validation or live to confirm Pydantic, Logfire, Nemotron, and
+Northflank are wired correctly:
 
 ```powershell
-# 1. Imports + visibility graph smoke test
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe -c "import sys; sys.path.insert(0,'src'); from quanthack.backtest.visibility_graph import normalised_avg_degree; import numpy as np; print(normalised_avg_degree(np.linspace(1,2,50)))"
+# Core checks (schemas + Logfire + validation telemetry)
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_sponsors.py --skip-llm --skip-northflank
 
-# 2. Full validation one symbol (slow — visibility graph is O(window^2) per bar)
+# Full check including Nemotron round-trip (uses Doubleword gateway by default)
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_sponsors.py
+
+# One section only
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_sponsors.py --section nemotron
+```
+
+| Section | What it checks | Required? |
+|---------|----------------|-----------|
+| **Pydantic** | `OrderIntent`, `ValidationGateKPIs`, `PreLiveValidationReport` round-trip | Yes |
+| **Logfire** | `configure_logfire()` + `sponsor_smoke_ping` span | Yes |
+| **Validation telemetry** | Same `validation_results_summary` span as `run_validation.py` | Yes |
+| **Nemotron** | Pydantic AI `Agent` returns `message='sponsor-smoke-ok'` | Optional (needs gateway key) |
+| **Northflank** | `GET /v1/projects` with API token, or `NF_*` env on platform | Optional |
+
+**Northflank API token** (optional, for local verify):
+
+```env
+NORTHFLANK_API_TOKEN=...    # Team Settings → API → Tokens
+```
+
+When validation finishes, the printed summary table is also exported to Logfire as
+`validation_gate_results` with typed `ValidationGateKPIs` JSON — check the Logfire
+dashboard for span `validation_results_summary`.
+
+### Trading pipeline smoke test (separate)
+
+```powershell
+# Imports + MCPT + sizing (no sponsor API calls)
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_test.py
+
+# Full validation one symbol (slow — visibility graph is O(window^2) per bar)
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --symbol EURGBP --insample-perm 30 --wf-perm 15 --no-write
 ```
