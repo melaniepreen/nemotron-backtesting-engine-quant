@@ -30,6 +30,9 @@ debug-*.log
 data/raw/
 data/training/
 data/cache/
+data/histdata_raw/
+data/backtests/
+data/trade_logs/
 *.parquet
 *.zip
 
