@@ -25,4 +25,45 @@ sizing:
   max_lot_multiple: 2.0          # never trade more than 2x default_lot
   min_lot_multiple: 0.5          # never trade less than 0.5x default_lot
   per_round_drawdown_fraction: 0.04  # stop opening risk after 4% intra-round drawdown
-  storm_vol: 0.02                # stand aside when rolling vol blows past this
+donchian:
+  lookbacks: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150]
+  sma_regime_period: 19200
+  insample_perm: 200
+  wf_perm: 100
+
+# ---------------------------------------------------------------------------
+# FINALS profile (24h, cumulative-compounding, blinded leaderboard).
+# Scoring = 70% ReturnRank + 15% DrawdownRank + 10% Sharpe(15m-equity)Rank
+#         + 5% RiskDiscipline. Return compounds on a fixed $1M base and a
+# stop-out is unrecoverable, so protect the compounding base and engineer a
+# smooth 15-min equity curve (Sharpe + Drawdown = 25% you control regardless of luck).
+profile: finals_24h
+finals:
+  sizing:
+    per_trade_risk_fraction: 0.012      # bounded; protect the compounding base
+    target_effective_leverage: 3.0      # gross; ceiling is 30x, do NOT approach it
+    hard_max_effective_leverage: 5.0
+    vol_target_15m_equity: 0.0010       # target std of 15-min equity returns (Sharpe denom)
+    vol_target_window: 32               # # of recent 15-min equity returns used for realised vol
+    vol_target_min_scale: 0.4           # clamp on the vol-target exposure multiplier
+    vol_target_max_scale: 1.6
+    per_round_drawdown_cap_pct: 0.07    # stand aside above this; far below 30% stop-out
+    min_margin_level_pct: 250           # de-risk well before the 30% force-liquidation
+  portfolio:
+    core:    [EURUSD, GBPUSD, USDJPY, USDCHF, USDCAD, AUDUSD]   # Sharpe/DD core
+    low_vol: [EURCHF, EURGBP]                                   # smooth diversifier
+    metals:  [XAUUSD, XAGUSD]            # gate P(positive)>=0.80
+    crypto:  [BTCUSD, ETHUSD, SOLUSD, XRPUSD, BARUSD]  # gate P>=0.80 AND net PF>1; cap small
+  gate:
+    min_prob_positive_return: 0.80      # CPCV P(positive OOS return)
+    max_crypto_risk_share: 0.15         # crypto's 15-min vol hurts Sharpe+DD; keep small
+    max_pbo: 0.10                       # probability of backtest overfitting ceiling
+    min_dsr: 0.5                        # deflated Sharpe prob must beat the best-of-N-trials fluke
+    fdr_alpha: 0.05                     # Benjamini-Hochberg FDR across symbols
+
+# Offline validation guards (CPCV / DSR / PBO). These NEVER touch the live loop;
+# they only decide which lambda survives the validation gate.
+validation:
+  cpcv_groups: 8                   # N combinatorial CV groups
+  cpcv_test_groups: 2              # k test groups per split -> C(8,2)=28 backtest paths
+  cpcv_embargo_pct: 0.01           # embargo fraction after each test block (purge leakage)

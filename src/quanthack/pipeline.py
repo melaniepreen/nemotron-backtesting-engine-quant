@@ -36,6 +36,23 @@ class TradingPipeline:
         self.round_high_water: float = settings.starting_equity
         # Symbols that survived MCPT validation. Only these are traded.
         self.validated: dict[str, Any] = settings.params.get("validated", {})
+        # Rolling 15-min account-equity returns — the Sharpe denominator and the
+        # input to the live vol-targeter (risk/sizing.vol_target_scale).
+        self.equity_returns_15m: list[float] = []
+        self._last_equity: float | None = None
+
+    def record_equity(self, equity: float) -> None:
+        """Append the 15-min equity return r_t = (E_t - E_{t-1})/E_{t-1}.
+
+        Called once per trading cycle (one M15 bar). Keeps a bounded history so
+        the sizer can target a stable equity-curve volatility.
+        """
+        if self._last_equity and self._last_equity > 0:
+            self.equity_returns_15m.append((equity - self._last_equity) / self._last_equity)
+            # Bound memory; the vol-targeter only needs the recent window.
+            if len(self.equity_returns_15m) > 512:
+                self.equity_returns_15m = self.equity_returns_15m[-512:]
+        self._last_equity = equity
 
     def start_new_round(self, equity: float | None = None) -> None:
         self.round_high_water = equity or self.settings.starting_equity
@@ -129,6 +146,7 @@ class TradingPipeline:
                 sl_distance=sl_distance,
                 equity=equity,
                 round_high_water=self.round_high_water,
+                equity_returns_15m=self.equity_returns_15m,
             )
             try:
                 import logfire
@@ -159,6 +177,12 @@ class TradingPipeline:
 
     def run_cycle(self, symbols: list[str] | None = None, dry_run: bool = False) -> list[TradeResult | None]:
         symbols = symbols or self.settings.fx_pairs
+        # Record the 15-min equity return once per cycle so the vol-targeter and
+        # the Sharpe denominator see one sample per M15 bar (not per symbol).
+        try:
+            self.record_equity(self.mt5.get_equity())
+        except Exception:
+            pass
         results: list[TradeResult | None] = []
         for symbol in symbols:
             try:

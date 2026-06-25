@@ -25,12 +25,40 @@ Discipline score):
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import statistics as st
+from dataclasses import dataclass, field
 
 from quanthack.config import Settings
 from quanthack.schemas import OrderIntent, SizingDecision
 
 logger = logging.getLogger(__name__)
+
+
+def vol_target_scale(
+    equity_returns_15m: list[float],
+    target_std: float,
+    window: int = 32,
+    min_scale: float = 0.4,
+    max_scale: float = 1.6,
+) -> float:
+    """Scale exposure to keep the std of 15-min EQUITY returns near `target_std`.
+
+    The scored Sharpe is mean/std of 15-min account-equity returns, so the single
+    highest-leverage live action is to stabilise the *denominator* — the realised
+    volatility of the equity curve. When recent equity vol runs hot we trade
+    smaller; when it runs cold we trade a little larger, always clamped so a single
+    estimate can't blow up exposure. A smoother equity curve lifts both the
+    non-annualised Sharpe (10%) and the drawdown rank (15%).
+    """
+    if target_std <= 0:
+        return 1.0
+    recent = equity_returns_15m[-window:] if len(equity_returns_15m) > 2 else []
+    if len(recent) < 3:
+        return 1.0
+    realized = st.pstdev(recent)
+    if realized <= 0:
+        return 1.0
+    return max(min_scale, min(max_scale, target_std / realized))
 
 
 @dataclass
@@ -41,6 +69,9 @@ class SizingInputs:
     sl_distance: float
     equity: float
     round_high_water: float
+    # Recent 15-min account-equity returns r_t = (E_t - E_{t-1})/E_{t-1}; drives
+    # the live Sharpe vol-targeter. Empty/short => neutral 1.0 scale.
+    equity_returns_15m: list[float] = field(default_factory=list)
 
 
 class FixedFractionSizer:
@@ -55,6 +86,21 @@ class FixedFractionSizer:
         self.min_lot_multiple = float(cfg.get("min_lot_multiple", 0.5))
         self.per_round_drawdown_fraction = float(cfg.get("per_round_drawdown_fraction", 0.04))
         self.storm_vol = float(cfg.get("storm_vol", 0.02))
+
+        # FINALS profile (Section 6): the live 15-min-equity vol-targeter. These
+        # only affect live sizing; they never touch the offline validation gate.
+        fin = (settings.defaults.get("finals", {}) or {}).get("sizing", {}) or {}
+        self.finals_active = settings.defaults.get("profile") == "finals_24h"
+        self.vol_target_15m = float(fin.get("vol_target_15m_equity", 0.0010))
+        self.vol_target_window = int(fin.get("vol_target_window", 32))
+        self.vol_target_min_scale = float(fin.get("vol_target_min_scale", 0.4))
+        self.vol_target_max_scale = float(fin.get("vol_target_max_scale", 1.6))
+        if self.finals_active:
+            # Finals uses a tighter drawdown cap (stand aside well before stop-out).
+            self.per_round_drawdown_fraction = float(
+                fin.get("per_round_drawdown_cap_pct", self.per_round_drawdown_fraction)
+            )
+            self.risk_fraction = float(fin.get("per_trade_risk_fraction", self.risk_fraction))
 
     def decide(self, order: OrderIntent, inp: SizingInputs) -> SizingDecision:
         diagnostics: dict = {"rolling_vol": round(inp.rolling_vol, 8)}
@@ -87,8 +133,22 @@ class FixedFractionSizer:
         scale = self.reference_sl_pct / sl_pct
         scale = max(self.min_lot_multiple, min(self.max_lot_multiple, scale))
 
+        # FINALS: scale exposure toward the target 15-min equity volatility so the
+        # equity curve stays smooth (better non-annualised Sharpe + shallower DD).
+        vt_scale = 1.0
+        if self.finals_active:
+            vt_scale = vol_target_scale(
+                inp.equity_returns_15m,
+                target_std=self.vol_target_15m,
+                window=self.vol_target_window,
+                min_scale=self.vol_target_min_scale,
+                max_scale=self.vol_target_max_scale,
+            )
+        scale *= vt_scale
+
         size = round(self.settings.default_lot * scale, 2)
         diagnostics["stop_scale"] = round(scale, 3)
+        diagnostics["vol_target_scale"] = round(vt_scale, 3)
         diagnostics["sl_pct"] = round(sl_pct, 5)
 
         if size <= 0:

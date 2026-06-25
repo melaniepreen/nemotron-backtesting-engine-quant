@@ -108,6 +108,32 @@ def total_return(returns: np.ndarray) -> float:
 
 
 # ---------------------------------------------------------------------------
+# Multiple-testing correction (Benjamini-Hochberg FDR)
+# ---------------------------------------------------------------------------
+
+def benjamini_hochberg(pvals: dict[str, float], alpha: float = 0.05) -> dict[str, bool]:
+    """Benjamini-Hochberg FDR control across the per-symbol p-values.
+
+    Running 15 symbols through MCPT means ~15 independent tests, so a naive
+    p<=0.05 per symbol would expect ~0.75 false survivors by chance. BH controls
+    the expected *false discovery rate*: sort the m p-values ascending, find the
+    largest k with p_(k) <= (k/m)*alpha, and reject (accept as significant) all
+    hypotheses up to that k. Returns {symbol: passes_fdr}.
+    (Harvey, Liu & Zhu 2016 recommend exactly this for the multiple-trials problem.)
+    """
+    if not pvals:
+        return {}
+    items = sorted(pvals.items(), key=lambda kv: kv[1])
+    m = len(items)
+    threshold_rank = 0
+    for k, (_, p) in enumerate(items, start=1):
+        if p <= (k / m) * alpha:
+            threshold_rank = k
+    cutoff = items[threshold_rank - 1][1] if threshold_rank > 0 else -1.0
+    return {sym: (p <= cutoff) for sym, p in pvals.items()}
+
+
+# ---------------------------------------------------------------------------
 # Bar permutation (the heart of the Monte Carlo Permutation Test)
 # ---------------------------------------------------------------------------
 

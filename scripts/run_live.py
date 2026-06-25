@@ -84,7 +84,13 @@ def run_round_end(
         return
     _enrich_with_pnl(pipeline, trades, since_ts)
     logging.info("Running round-end feedback for round %d...", settings.competition_round)
-    updated = run_round_end_feedback(trades, settings.competition_round, settings)
+    updated = run_round_end_feedback(
+        trades,
+        settings.competition_round,
+        settings,
+        equity_returns_15m=list(pipeline.equity_returns_15m),
+        phase="finals" if settings.defaults.get("profile") == "finals_24h" else "elimination",
+    )
     summary = updated.get("last_round_summary", {})
     print("\n=== Round-end summary ===")
     print(json.dumps(summary, indent=2, default=str))

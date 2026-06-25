@@ -321,6 +321,35 @@ quant-hack-mp/
 
 ---
 
+## 11b. FINALS profile (24h, cumulative-compounding scoring)
+
+The finals score is `70% ReturnRank + 15% DrawdownRank + 10% Sharpe(15-min-equity)Rank
++ 5% RiskDiscipline`, compounding on a fixed $1M base where a stop-out is
+unrecoverable. The finals build layers four things on top of the EMA + MCPT core
+(`config/defaults.yaml` → `profile: finals_24h`):
+
+- **Offline statistical guards** (`src/quanthack/backtest/`, validation only — never in the live loop):
+  - `cpcv.py` — Combinatorial Purged CV with purge+embargo → `P(positive OOS return)` (gate `>= 0.80`) and **PBO** (gate `< 0.10`).
+  - `deflated_sharpe.py` — **Deflated Sharpe Ratio**, discounting the in-sample Sharpe for the number of λ trials and non-normality (gate `> 0.5`).
+  - `mcpt.benjamini_hochberg` — **Benjamini–Hochberg FDR** across all symbols, so 15 simultaneous MCPT tests don't manufacture false survivors.
+  - Full gate (default, `run_validation.py --finals-gate`): net PF > 1 **AND** MCPT significant after FDR **AND** CPCV P(+) ≥ 0.80 **AND** PBO < 0.10 **AND** DSR > 0.5.
+- **Live 15-min-equity vol-targeter** (`risk/sizing.py::vol_target_scale`): scales exposure to keep the *std of 15-min equity returns* near `vol_target_15m_equity`. Because the scored Sharpe is `mean/std` of 15-min equity returns, a smoother equity curve directly lifts the Sharpe (10%) and Drawdown (15%) ranks. Fed by `pipeline.equity_returns_15m`.
+- **Protective sizing defaults**: `per_trade_risk_fraction 0.012`, target effective leverage ~3× (hard cap 5×, never near the 30× / 30%-margin stop-out), `per_round_drawdown_cap_pct 0.07`, de-risk at 250% margin level.
+- **Offline Nemotron post-round report** (`feedback/report_schemas.py` + `feedback/strategy_report.py`): a typed Pydantic `StrategyReport` (guaranteed-valid JSON) keyed to the four scored metrics, routed to Nemotron via the Pydantic AI Gateway when configured, traced in Logfire, written to `params.json["last_round_report"]`. **Optional** — no Nemotron key is needed to trade; without one it falls back to a deterministic local report.
+
+```powershell
+# Finals validation (deep history, all guards on by default):
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+# Legacy 4-stage gate only (no CPCV/DSR/PBO/FDR):
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --no-finals-gate
+```
+
+**Data:** validate on the **deep multi-year history** in `data/history/*.parquet`
+(FX 2021→2026, crypto 2022→2026; ~130k M15 bars/symbol). CPCV needs many bars to
+produce many backtest paths, so the 1-month competition zip
+(`pricer-output-…zip`, ≈2,880 bars) is far too small to validate on — use it only
+as a final recent-regime sanity check, not as the gate's training set.
+
 ## 12. Honest Caveats
 
 - **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
