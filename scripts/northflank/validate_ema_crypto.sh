@@ -5,7 +5,7 @@ source "$(dirname "$0")/_common.sh"
 OUT="${SHARD_DIR}/shard_ema_crypto.json"
 echo "==> EMA / crypto -> ${OUT}"
 
-python scripts/run_validation.py \
+"$PYTHON" scripts/run_validation.py \
   --fast \
   --days 0 \
   --method ema \

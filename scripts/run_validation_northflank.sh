@@ -9,7 +9,13 @@ cd "$(dirname "$0")/.."
 export PYTHONUTF8=1
 export PYTHONPATH="${PYTHONPATH:-}:src"
 
-python scripts/run_validation.py \
+if command -v python3 >/dev/null 2>&1; then
+  PYTHON=python3
+else
+  PYTHON=python
+fi
+
+"$PYTHON" scripts/run_validation.py \
   --fast \
   --days 0 \
   --train-years 1 \
