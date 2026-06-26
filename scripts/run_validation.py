@@ -160,13 +160,34 @@ def bars_from_mt5(client: MT5Client, symbol: str, count: int, days: int | None) 
 HISTORY_DIR = ROOT / "data" / "history"
 
 
+def resolve_history_dir() -> Path:
+    """Parquet cache: repo data/history, or Northflank volume mounts (/app vs /workspace)."""
+    override = os.environ.get("QUANTHACK_HISTORY_DIR")
+    if override:
+        return Path(override)
+    default = ROOT / "data" / "history"
+    for candidate in (default, Path("/app/data/history"), Path("/workspace/data/history")):
+        if any(candidate.glob("*_m15.parquet")):
+            return candidate
+    return default
+
+
+def _count_history_parquets(history_dir: Path) -> int:
+    return len(list(history_dir.glob("*_m15.parquet")))
+
+
 def bars_from_history(settings: Settings, symbol: str) -> pd.DataFrame | None:
     """Deep M15 history imported by import_histdata.py / import_crypto_ccxt.py."""
+    history_dir = resolve_history_dir()
     try:
         from quanthack.data.loader import load_m15_history
 
-        return load_m15_history(HISTORY_DIR, symbol, defaults=settings.defaults)
-    except Exception:
+        return load_m15_history(history_dir, symbol, defaults=settings.defaults)
+    except FileNotFoundError:
+        logger.debug("No parquet for %s at %s", symbol, history_dir / f"{symbol}_m15.parquet")
+        return None
+    except Exception as exc:
+        logger.warning("Failed to load history for %s: %s", symbol, exc)
         return None
 
 
@@ -700,7 +721,18 @@ def main() -> None:
     client = MT5Client(settings)
     mt5_ok = False
     if skip_mt5:
-        logger.info("MT5 skipped — using history/parquet + pip cost estimate")
+        hist_dir = resolve_history_dir()
+        n_hist = _count_history_parquets(hist_dir)
+        logger.info(
+            "MT5 skipped — using history/parquet + pip cost estimate "
+            "(dir=%s, %d parquet file(s))",
+            hist_dir, n_hist,
+        )
+        if n_hist == 0:
+            logger.error(
+                "No *_m15.parquet in %s. Upload history to your Northflank volume and mount at "
+                "/app/data/history (or set QUANTHACK_HISTORY_DIR). Checked also /app/data/history.",
+            )
     else:
         try:
             client.initialize()
