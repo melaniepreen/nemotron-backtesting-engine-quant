@@ -163,7 +163,7 @@ Write-Host ""
 Write-Host "Next commands (Option B - activate first):"
 Write-Host "  Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass"
 Write-Host "  .\.venv\Scripts\Activate.ps1"
-Write-Host "  pip install -r requirements.txt"
+Write-Host "  pip install -r requirements-windows.txt"
 Write-Host "  pip install -e ."
 Write-DebugLog "H3" "check_env.ps1:result" "environment ready" @{ action = "use_venv_python_or_activate" }
 exit 0
