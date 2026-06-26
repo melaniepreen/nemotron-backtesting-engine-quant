@@ -68,6 +68,49 @@ def _doubleword_model_name(model: str) -> str:
     return os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
 
 
+def build_chat_agent(instructions: str) -> Any:
+    """Build a plain-text Pydantic AI Agent for conversational ops help."""
+    if Agent is None:
+        raise RuntimeError("pydantic-ai is not installed")
+
+    model = report_model()
+
+    if any(model.startswith(p) for p in _DOUBLEWORD_ALIASES):
+        api_key = _doubleword_api_key()
+        if api_key:
+            from pydantic_ai.models.openai import OpenAIChatModel
+            from pydantic_ai.providers.openai import OpenAIProvider
+
+            base = os.environ.get("DOUBLEWORD_BASE_URL", "https://api.doubleword.ai/v1")
+            llm = OpenAIChatModel(
+                _doubleword_model_name(model),
+                provider=OpenAIProvider(base_url=base, api_key=api_key),
+            )
+            return Agent(llm, instructions=instructions)
+        key = _nvidia_api_key()
+        if not key:
+            raise RuntimeError("Set DOUBLEWORD_API_KEY or NEMOTRON_API_KEY for chat")
+        base = os.environ.get("NEMOTRON_BASE_URL", os.environ.get("NVIDIA_BASE_URL", ""))
+        name = os.environ.get("NEMOTRON_MODEL", os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"))
+        from pydantic_ai.models.openai import OpenAIChatModel
+        from pydantic_ai.providers.openai import OpenAIProvider
+        llm = OpenAIChatModel(name, provider=OpenAIProvider(base_url=base, api_key=key))
+        return Agent(llm, instructions=instructions)
+
+    if model.startswith("gateway/"):
+        return Agent(model, instructions=instructions)
+
+    key = _nvidia_api_key()
+    if not key:
+        raise RuntimeError("Set NEMOTRON_API_KEY for direct NVIDIA chat")
+    base = os.environ.get("NEMOTRON_BASE_URL", os.environ.get("NVIDIA_BASE_URL", ""))
+    name = os.environ.get("NEMOTRON_MODEL", os.environ.get("NVIDIA_MODEL", "nvidia/nemotron-3-ultra-550b-a55b"))
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+    llm = OpenAIChatModel(name, provider=OpenAIProvider(base_url=base, api_key=key))
+    return Agent(llm, instructions=instructions)
+
+
 def build_report_agent(output_type: type[T], instructions: str) -> Any:
     """Build a Pydantic AI Agent for offline reports (pre-live or round-end)."""
     if Agent is None:

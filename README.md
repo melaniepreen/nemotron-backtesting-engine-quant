@@ -11,8 +11,8 @@
 | Model | Where | Purpose | Required? |
 |-------|--------|---------|-----------|
 | **None** | `pipeline.py` / `run_live.py` | Live signals = validated bucket expert (A/B/C…) + ATR stops | — |
-| **Claude** (`ANTHROPIC_API_KEY`) | `feedback/round_end.py` | Short round summary → `params.json["last_round_summary"]` | Optional (local fallback) |
-| **Nemotron 3 Ultra** | `feedback/strategy_report.py`, `feedback/validation_report.py` | Typed post-round / pre-live reports → `last_round_report`, `data/backtests/pre_live_briefing_*` | Optional (local fallback) |
+| **Claude** (`ANTHROPIC_API_KEY`) | `feedback/round_end.py` | Round summary → `last_round_summary` | Optional (local fallback) |
+| **Nemotron 3 Ultra** | `feedback/strategy_report.py`, `feedback/validation_report.py`, `feedback/daily_report.py` | Typed post-round / pre-live / daily PDF reports | Optional (local fallback) |
 
 Nemotron is reached via **Pydantic AI** — default route is the **Doubleword gateway** (`PYDANTIC_AI_GATEWAY_API_KEY` + `REPORT_MODEL=doubleword:nvidia/nemotron-3-ultra-550b-a55b`) or direct NVIDIA (`NEMOTRON_API_KEY`). See `docs/SPONSOR_SETUP.md`.
 
@@ -21,34 +21,40 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
 ## 1. Architecture Overview
 
 ```
-                    OFFLINE — run before trading
-   ┌──────────────────────────────────────────────────────────┐
-   │  scripts/run_validation.py   (4-stage MCPT; `--method both` default) │
-   │                                                            │
-   │   Bucket A — EMA (`method: ema`)                           │
-   │   Bucket B — VG-Regime (`method: visibility_geometric`)      │
-   │   Bucket C — Custom / future (`method: <your_id>`) ······    │
-   │            e.g. Donchian breakout, learned models (planned)  │
-   │                                                            │
-   │   Dev data: `data/history/*_m15.parquet` (typ. 2022–2026)   │
-   │   Per bucket: optimiser → best params (λ, window/threshold, │
-   │   lookback, patterns, or offline NN weights — Bucket C)     │
-   │                                                            │
-   │   1. In-sample optimisation     best params on history      │
-   │   2. In-sample MCPT             p-value vs permuted data    │
-   │   3. Walk-forward test          rolling re-optimise + OOS   │
-   │   4. Walk-forward MCPT          p-value on unseen data      │
-   │                                                            │
-   │   PASS only if both p <= 0.05 AND walk-forward PF > 1       │
-   │   (+ finals CPCV / DSR / PBO / FDR when --finals-gate)    │
-   └─────────────────────────────┬──────────────────────────────┘
-                                 │ writes survivors
-                                 ▼
-                  config/params.json  "validated": { SYMBOL: { method, ... } }
-                                 │
-   ════════════════════════════ │ ════════════════════════════
-                    LIVE — scripts/run_live.py
-                                 ▼
+  LOCAL (Windows) — import history once
+  ┌─────────────────────────────────────────────────────────────┐
+  │  import_histdata.py / import_crypto_ccxt.py                 │
+  │       → data/history/{SYMBOL}_m15.parquet on disk           │
+  └────────────────────────────┬────────────────────────────────┘
+                               │ northflank upload (upload-help job)
+                               ▼
+  NORTHFLANK (Linux) — validation only
+  ┌─────────────────────────────────────────────────────────────┐
+  │  Volume quanthack-data  ←  *_m15.parquet at /app/data/history │
+  │                                                             │
+  │  Four shard jobs (parallel, scripts/northflank/*.sh):       │
+  │    validate-ema-forex   ──► shard_ema_forex.json            │
+  │    validate-ema-crypto  ──► shard_ema_crypto.json           │
+  │    validate-vg-forex    ──► shard_vg_forex.json             │
+  │    validate-vg-crypto   ──► shard_vg_crypto.json            │
+  │                                                             │
+  │  Each shard: run_validation.py (4-stage MCPT + finals gate) │
+  │    Bucket A — EMA (`method: ema`)         trailing 3yr      │
+  │    Bucket B — VG-Regime (`visibility_geometric`)  5yr       │
+  │    Bucket C — future plug-ins (`method: <your_id>`)           │
+  │                                                             │
+  │    1. In-sample optimiser   2. In-sample MCPT               │
+  │    3. Walk-forward test     4. Walk-forward MCPT            │
+  │    (+ CPCV / DSR / PBO / FDR when --finals-gate)            │
+  │                                                             │
+  │  validate-merge  ──► horse-race A vs B per symbol           │
+  │       → config/params.json  "validated": { SYMBOL: … }    │
+  └────────────────────────────┬────────────────────────────────┘
+                               │ download params.json to PC
+                               ▼
+  ═══════════════════════════════════════════════════════════════
+  LOCAL (Windows + MT5) — LIVE — scripts/run_live.py
+                               ▼
               ┌──────────────────────────────┐
               │  Validated-only gate         │  symbol ∈ "validated"
               │  (bucket-agnostic)           │  any `method` id allowed
@@ -78,14 +84,16 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
                               │
                        (round-end / Ctrl+C)
                               ▼
-              Claude round summary + optional Nemotron StrategyReport
-              (offline only — params.json last_round_summary / last_round_report)
+              Claude round summary + optional Nemotron StrategyReport + daily PDF
+              (offline only — last_round_summary / last_round_report / Desktop daily_report)
                               ▼
               Circuit breaker: if equity < $900K → halt,
               fall back to a tiny safe SMA on EURCHF
 ```
 
-**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, an unvalidated visibility-graph expert, and Kelly sizing. It lost money because signals were tuned for *forecast accuracy*, not *profitability*. The system now uses a **bucket registry**: each strategy idea (EMA, VG-Regime, future Donchian / custom / neural) implements the same offline template — development history → in-sample optimiser → 4-stage MCPT → optional finals guards → write `"method"` + params to `validated`. Live only dispatches experts for symbols that passed; `--method both` horse-races A vs B today; additional buckets plug in the same gate when implemented.
+**Environments.** **Northflank** runs offline validation only (no MT5): Git buildpack installs `requirements.txt`; parquet lives on a persistent volume; four shard jobs write JSON, merge produces `params.json`. **Windows** imports history, uploads to Northflank, runs **live** trading via MetaTrader 5 (`requirements-windows.txt` includes `MetaTrader5`). You can also validate entirely on Windows with `run_validation.py --days 0` — same gate, no shards.
+
+**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, an unvalidated visibility-graph expert, and Kelly sizing. It lost money because signals were tuned for *forecast accuracy*, not *profitability*. The system now uses a **bucket registry**: each strategy idea (EMA, VG-Regime, future Donchian / custom / neural) implements the same offline template — development history → in-sample optimiser → 4-stage MCPT → optional finals guards → write `"method"` + params to `validated`. Sharded Northflank jobs split EMA/VG and FX/crypto so heavy runs finish in parallel; merge horse-races A vs B per symbol. Live only dispatches experts for symbols that passed. See [§2b](#2b-validation-on-northflank).
 
 ---
 
@@ -128,13 +136,103 @@ This pages back through `fetch_ohlcv` and writes `data/history/{SYMBOL}_m15.parq
 
 ### Then validate against the deep history
 
+**Local (Windows):**
+
 ```powershell
 # --days 0 skips the shallow MT5 download and uses the imported cache
 # Defaults: EMA on trailing 3yr, VG on trailing 5yr; walk-forward 1yr train / 3mo OOS
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 ```
 
+**Northflank (cloud, recommended for full A+B runs):** see [§2b — Validation on Northflank](#2b-validation-on-northflank). Four **shard jobs** run in parallel; a **merge job** writes `config/params.json`. Live trading still runs on **Windows + MT5** locally.
+
 Import **≥ 5 years** of parquet if you run `--method both` or `visibility_geometric` (VG needs 5yr; EMA only needs 3yr). See [§3 — Where to edit validation settings](#where-to-edit-validation-settings) for all knobs.
+
+---
+
+## 2b. Validation on Northflank
+
+Heavy validation runs on **[Northflank](https://northflank.com)** (project **PRINCESSA**). This is **not** a custom Dockerfile you maintain — validation jobs **build from Git** with the **Heroku buildpack** (`requirements.txt`, Linux-safe, no MetaTrader5). Only the **`upload-help`** job uses a **public Alpine image** so you can copy parquet onto a persistent volume.
+
+```
+  PC: import parquet → data/history/*.parquet
+         │
+         │  northflank upload (while upload-help is Running)
+         ▼
+  Volume quanthack-data  (/app/data/history)
+         │
+         ├─► validate-ema-forex      ──► shard_ema_forex.json
+         ├─► validate-ema-crypto     ──► shard_ema_crypto.json     } parallel
+         ├─► validate-vg-forex       ──► shard_vg_forex.json
+         └─► validate-vg-crypto      ──► shard_vg_crypto.json
+         │
+         ▼
+  validate-merge  ──► config/params.json  ──► download to PC → run_live.py
+```
+
+### What runs where
+
+| Step | Northflank job | Type | Run command |
+|------|----------------|------|-------------|
+| Upload parquet | **`upload-help`** | Job, **external image** `docker.io/library/alpine:3.19` | `sleep 3600` or `bash scripts/northflank/upload_help.sh` |
+| EMA FX (7 pairs) | **`validate-ema-forex`** | Job, **Git** | `bash scripts/northflank/validate_ema_forex.sh` |
+| EMA crypto (5) | **`validate-ema-crypto`** | Job, **Git** | `bash scripts/northflank/validate_ema_crypto.sh` |
+| VG FX | **`validate-vg-forex`** | Job, **Git** | `bash scripts/northflank/validate_vg_forex.sh` |
+| VG crypto | **`validate-vg-crypto`** | Job, **Git** | `bash scripts/northflank/validate_vg_crypto.sh` |
+| Merge + horse-race | **`validate-merge`** | Job, **Git** | `bash scripts/northflank/merge_validation_shards.sh` |
+
+Shard jobs use `--no-write` (JSON only). Only **merge** updates `params.json`. Scripts live under `scripts/northflank/`; merge logic in `scripts/merge_validation_shards.py`.
+
+### One-time setup
+
+1. **Volume** `quanthack-data` (8 GB+). Mount on every job:
+   - `/app/data/history` — parquet input (read-only OK)
+   - `/app/data/backtests` — shard JSON output
+   - **`validate-merge` only:** `/app/config` — writes `params.json`
+
+2. **Git repo** on Northflank: `melaniepreen/final_quant_hack`, branch `main`.
+
+3. **Validation jobs (Git):** buildpack stack `heroku/builder:24` — **no custom build command** (buildpack runs `pip install -r requirements.txt`). **Advanced → Buildpack runtime → Custom command** = shard script above. **Runtime variables:** `PYTHONUTF8=1`, `PYTHONPATH=src`. **Resources:** EMA shards `nf-compute-200` (2 vCPU / 4 GB); VG shards `nf-compute-400` (4 vCPU / 8 GB).
+
+4. **Dependencies:** `requirements.txt` = Linux/Northflank. Local Windows + MT5: `pip install -r requirements-windows.txt`.
+
+### Upload history (PC → volume)
+
+`upload-help` staying **Running** with quiet logs is normal — it does **not** upload by itself.
+
+1. Start job **`upload-help`** (must be **Running**).
+2. On your PC (Cursor terminal):
+
+```powershell
+northflank login
+northflank upload job file `
+  --projectId PRINCESSA `
+  --job upload-help `
+  --localPath "C:\Users\melan\OneDrive\Documents\quant-hack-mp\data\history\" `
+  --remotePath "/app/data/history/"
+```
+
+3. Optional: **Shell access** on `upload-help` → `ls /app/data/history/` (expect `EURUSD_m15.parquet`, …).
+4. **Terminate** `upload-help` when done (data stays on the volume).
+
+### Run validation
+
+1. **Push** code: `git push final_quant_hack main` (or your remote).
+2. **Rebuild** each Git job (Builds → Rebuild) so it picks up the latest commit — **Run alone reuses an old image**.
+3. Run all **four shard jobs** in parallel; wait until each shows **Finished**.
+4. Run **`validate-merge`**; download `config/params.json` to your PC.
+
+### Logs — success vs failure
+
+| Log | Meaning |
+|-----|---------|
+| `(dir=…/history, N parquet file(s))` with N > 0 | History mounted correctly |
+| `insufficient_data (0 bars)` | Volume empty or not mounted — re-upload |
+| `python: command not found` | Rebuild after pushing latest `scripts/northflank/` (uses CNB launcher + `python3`) |
+| `Finished`, exit code 0, shard path in logs | Shard job OK |
+| Merge writes N symbols to `params.json` | Ready for live on Windows |
+
+See also `scripts/run_validation_northflank.sh` (single-job preset) and `docs/SPONSOR_SETUP.md`.
 
 ---
 
@@ -181,7 +279,9 @@ Use this table when you want to change how much history is tested, how walk-forw
 | **EMA λ search grid** | `src/quanthack/backtest/mcpt.py` → `LAM_GRID` | `{0.02 … 0.30}` |
 | **VG (window, threshold) grid** | `src/quanthack/backtest/visibility_mcpt.py` → `WINDOW_GRID`, `THRESHOLD_GRID` | windows 32/48, thresholds 0.45/0.55 |
 | **VG live fallbacks** (only when gate bypassed) | `config/defaults.yaml` → `visibility_geometric.default_window` / `default_threshold` | 48 / 0.50 |
-| **Northflank / CI preset** | `scripts/run_validation_northflank.sh` | `--fast`, `--ema-history-years 3`, `--vg-history-years 5` |
+| **Northflank shard scripts** | `scripts/northflank/validate_*.sh`, `merge_validation_shards.sh` | EMA 3yr / VG 5yr per shard |
+| **Northflank upload job** | Job **`upload-help`** + `scripts/northflank/upload_help.sh` | Alpine image; CLI upload to volume |
+| **Northflank / CI preset (single job)** | `scripts/run_validation_northflank.sh` | `--fast`, `--ema-history-years 3`, `--vg-history-years 5` |
 | **CLI defaults (permanent)** | `scripts/run_validation.py` → `parser.add_argument(..., default=…)` near `main()` | see `--help` |
 
 **Two different “training” concepts:**
@@ -386,10 +486,14 @@ Triggered at Ctrl+C or at the 10 PM daily round rollover:
 trade_log.json  ──►  MT5 closed-deal P&L merged in
                 ──►  Claude (optional)     ──►  params.json "last_round_summary"
                 ──►  Nemotron (optional)   ──►  params.json "last_round_report"
+                ──►  Pydantic AI daily PDF ──►  Desktop daily_report_YYYY-MM-DD_*.pdf
+                      (ALL data/trade_logs/ + trader persona reflections; Logfire span daily_report_agent)
                 ──►  traced to Logfire
 ```
 
 Neither LLM changes λ, sizing, or which symbols trade. Strategy parameters come **only** from `run_validation.py`. Nemotron/Claude keys are optional — each path falls back to a deterministic local report if the API is missing or times out.
+
+The daily PDF uses a **Pydantic AI Agent** (`DailyRoundReport` schema) fed by typed `DailyReportKPIs` — cumulative stats over every historical trade log, plus a mock trader persona (`DAILY_REPORT_TRADER_NAME`, default `Morgan Chen`) who reflects on discipline and tomorrow's improvements.
 
 After validation, `run_validation.py` can also emit an optional **pre-live briefing** (`data/backtests/pre_live_briefing_*.json`) narrated by Nemotron over the gate KPIs.
 
@@ -405,33 +509,55 @@ If equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` ($1 M − $100 K = $9
 
 ## 9. How to Run
 
+### Local (Windows + MT5)
+
 ```powershell
 # 0. Pre-flight (no API/token cost; verifies every layer)
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_test.py
 
+# 0b. Install deps (includes MetaTrader5 — not used on Northflank)
+pip install -r requirements-windows.txt
+
 # 1a. Import deep history (see section 2): crypto via ccxt, forex via HistData
-.\.venv\Scripts\python.exe scripts/import_crypto_ccxt.py --years 4
+.\.venv\Scripts\python.exe scripts/import_crypto_ccxt.py --years 5
 .\.venv\Scripts\python.exe scripts/import_histdata.py --input-dir "C:\path\to\histdata_csvs"
 
-# 1b. Validate strategies against that history (writes survivors to params.json)
-# Defaults: 3yr EMA / 5yr VG history; 1yr walk-forward train, 3mo OOS step
+# 1b. Validate locally (optional if using Northflank §2b)
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 
 # 2. Dry-run live (no real orders)
 .\.venv\Scripts\python.exe scripts/run_live.py --demo
+```
 
-# 3. Single cycle, then exit
-.\.venv\Scripts\python.exe scripts/run_live.py --once --demo
+### Northflank validation (then live locally)
 
+1. Import history on PC (step 1a above).
+2. Follow [§2b — Validation on Northflank](#2b-validation-on-northflank): `upload-help` → four shard jobs → `validate-merge`.
+3. Copy merged `config/params.json` to this repo.
+4. Live on Windows:
+
+```powershell
 # 4. Live trading (real orders, validated symbols only)
 .\.venv\Scripts\python.exe scripts/run_live.py
+```
+
+### Other local commands
+
+```powershell
+# 3. Single cycle, then exit
+.\.venv\Scripts\python.exe scripts/run_live.py --once --demo
 
 # 5. Close all bot positions (preview first)
 .\.venv\Scripts\python.exe scripts/close_all.py --demo
 .\.venv\Scripts\python.exe scripts/close_all.py
+
+# 6. Regenerate today's daily PDF (also runs on Ctrl+C stop)
+pip install pydantic-ai fpdf2   # once — Agent + PDF output
+$env:DAILY_REPORT_TRADER_NAME="Morgan Chen"   # optional mock trader persona
+.\.venv\Scripts\python.exe scripts/run_daily_report.py
 ```
 
-Other `run_live.py` flags: `--symbol X`, `--force` (bypass validated gate; uses EMA + default λ), `--forex-only`, `--crypto-only`, `--interval 15`, `--no-round-end`. Stop with Ctrl+C — the trade log is saved and the round-end report runs automatically before MT5 disconnects.
+Other `run_live.py` flags: `--symbol X`, `--force` (bypass validated gate; uses EMA + default λ), `--forex-only`, `--crypto-only`, `--interval 15`, `--no-round-end`. Stop with **Ctrl+C** — the trade log is saved, round-end summary runs, and a **one-day PDF** lands on your Desktop (`daily_report_YYYY-MM-DD_*.pdf`) with executive summary, validation strategy, **historical trade roundup**, log insights, validated-bucket performance, **trader reflections**, next-day actions, and crypto/macro watchlist. Span `daily_report_agent` appears in Logfire when `LOGFIRE_TOKEN` is set.
 
 Set `LIVE_TRADING=true` in `.env` for real orders; use `--demo` to force dry-run regardless.
 
@@ -487,6 +613,7 @@ quant-hack-mp/
     │   └── mt5_client.py      # MT5 connect/submit/close
     ├── feedback/
     │   ├── round_end.py       # Claude round summary (report only)
+    │   ├── daily_report.py    # Pydantic AI daily PDF + historical trades + trader persona
     │   ├── strategy_report.py # Nemotron post-round StrategyReport (optional)
     │   ├── validation_report.py # Nemotron pre-live briefing (optional)
     │   └── llm_routing.py     # Doubleword / NVIDIA Nemotron routing
@@ -531,5 +658,5 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --no-fin
 - **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
 - **Validation needs enough history.** Walk-forward needs `train + 2 × step` bars inside the trimmed history window. Defaults: EMA on **3yr**, VG on **5yr** trailing M15 (`--ema-history-years` / `--vg-history-years`). If a symbol fails with `insufficient_data`, import more parquet or lower `--train`/`--step` (see §3).
 - **15-min bars were not validated in the source Time-Geometric paper** (Gregnanin et al., 2026 used their own horizons). The EMA and VG-Regime rules are adapted to M15 and gated by MCPT profitability, not forecast R².
-- **No LLM in the trading loop.** Orders come only from validated EMA or VG-Regime params in `params.json`. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live briefings). They do not pick symbols, λ, window, or lot size.
+- **No LLM in the trading loop.** Orders come only from validated EMA or VG-Regime params in `params.json`. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live/daily briefings). They do not pick symbols, λ, window, or lot size.
 - **Re-run validation as history grows.** A symbol that fails on two weeks of data may pass on six months. Re-run `run_validation.py` regularly.

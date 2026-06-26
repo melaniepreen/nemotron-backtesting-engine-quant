@@ -93,6 +93,9 @@ def test_pydantic_schemas():
     from datetime import datetime, timezone
 
     from quanthack.feedback.report_schemas import (
+        DailyReportKPIs,
+        DailyRoundReport,
+        HistoricalTradeStats,
         PreLiveValidationReport,
         RiskPosture,
         ValidationGateKPIs,
@@ -141,7 +144,32 @@ def test_pydantic_schemas():
         generated_at=datetime.now(timezone.utc),
     )
     assert report.confidence == 0.5
-    print("  OrderIntent, SizingDecision, ValidationGateKPIs, PreLiveValidationReport OK")
+
+    daily_kpis = DailyReportKPIs(
+        report_date="2026-06-26",
+        next_calendar_date="2026-06-27",
+        round=1,
+        trader_persona_name="Morgan Chen",
+        historical=HistoricalTradeStats(
+            total_trades=3, total_net_pnl=50.0, win_rate=0.67, log_files_read=1,
+        ),
+    )
+    daily = DailyRoundReport(
+        report_date="2026-06-26",
+        executive_summary="Smoke daily.",
+        validation_strategy="MCPT gate.",
+        historical_trade_roundup="3 trades, net $50.",
+        log_insights="Clean logs.",
+        validated_bucket_performance="EMA cleared.",
+        trader_name="Morgan Chen",
+        trader_reflections=["Stay disciplined."],
+        next_day_actions=["Hold leverage ~3x."],
+        crypto_events_watchlist=["Watch BTC funding."],
+        confidence=0.5,
+        generated_at=datetime.now(timezone.utc),
+    )
+    assert daily_kpis.trader_persona_name == daily.trader_name
+    print("  OrderIntent, SizingDecision, ValidationGateKPIs, PreLiveValidationReport, DailyReportKPIs OK")
     print(f"  Sample KPI JSON keys: {list(kpis.model_dump().keys())[:5]}...")
 
 

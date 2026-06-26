@@ -586,5 +586,30 @@
     },
     "confidence": 0.55,
     "generated_at": "2026-06-25T21:16:37.962012Z"
+  },
+  "last_daily_report": {
+    "report_date": "2026-06-26",
+    "executive_summary": "Round 4 showed minimal trading activity with 1 accepted BARUSD short (0.16 lots) submitted but outcome pending; no realized P&L remains at 0.00%. Validation framework continues to use EMA models (\u03bb=0.10\u20130.35) across 15 symbols; BTCUSD shows strongest backtest edge (2W/0L, shrunk win_prob=0.5455) while most FX pairs exhibit 0W/1L records. Risk discipline remains tight with 0% drawdown and effective leverage well below targets, but insufficient sample size prevents meaningful Sharpe or edge assessment.",
+    "validation_strategy": "MCPT/CPCV gate applied via Bayesian shrinkage on backtest win rates: BTCUSD cleared with 0.5455 shrunk win_prob (2 wins, 0 losses); USDJPY and USDCHF also positive at 0.5238 (1W/0L each). FDR thresholds filter symbols with <0.476 shrunk win_prob. Stable-regime EMA models (\u03bb=0.2 for majors, 0.25\u20130.35 for crypto) applied across 15 validated symbols; k-fold memory window k=5\u201310. Live activity remains sparse: 1 crypto trade (BARUSD) submitted Round 4, 0 realized trades to measure slippage or live edge decay.",
+    "log_insights": "Trade logs show single BARUSD sell order accepted (dry_run mode, entry 0.07328, SL 0.07365, TP 0.07255, ~1:2 R/R). Round summary flags 'Insufficient trading activity' and 'Open position outcome unknown'\u2014no closed trades across 4 rounds implies signal generation or execution pipeline is overly conservative or markets fail regime thresholds. Backtest edge_stats reveal 8 symbols with 0W/1L, suggesting either out-of-sample degradation or regime misclassification. Risk flags correctly highlight lack of data: win_rate='N/A', Sharpe=0.000, and zero drawdown all stem from absence of realized trades, not strong discipline.",
+    "validated_bucket_performance": "EMA bucket dominates with 15/15 symbols; no VG models in play. Backtest edge: BTCUSD (2W/0L) and USDJPY/USDCHF (1W/0L each) show promise, but live P&L remains 0.00 USD with zero closed trades across all symbols. BARUSD backtest shows 0W/1L (shrunk 0.4762), yet live trade was accepted\u2014possible over-reliance on real-time regime detection overriding weak backtest edge. Discrepancy between 15 validated symbols and 1 live trade suggests signal scarcity or execution throttling; no evidence yet of live slippage, cost drag, or regime drift since no P&L has materialized.",
+    "next_day_actions": [
+      "Review signal generation thresholds: 4 rounds with 1 open trade implies overly stringent entry filters or prolonged unfavorable regime states; relax EMA \u03bb or k-fold windows for FX majors to increase trade frequency.",
+      "Close or monitor BARUSD position at open Round 5: backtest edge is negative (0W/1L, 0.4762 shrunk); if still open, apply trailing stop or manual exit to gather first realized P&L data point.",
+      "Prioritize BTCUSD, USDJPY, USDCHF for next signals: these show positive backtest edge; allocate 60% of next-round risk budget to these three symbols to accelerate sample collection.",
+      "Audit regime classifier output: log whether stable/volatile states are being detected; extended 'no-trade' periods may indicate classifier stuck in neutral or data feed issues.",
+      "Lift per-trade risk from 1.2% to 1.8% for validated positive-edge symbols only (BTCUSD, USDJPY, USDCHF): current 0% utilization suggests room to deploy capital without breaching 3x effective leverage target.",
+      "Prepare contingency for crypto vol spike on 2026-06-27: if BTC/ETH macro events trigger volatility, temporarily widen stops or reduce size to stay within 15% crypto allocation cap."
+    ],
+    "crypto_events_watchlist": [
+      "2026-06-27: Monitor Bitcoin ETF flow data (Saturday release window)\u2014large inflows/outflows can drive Sunday night volatility in BTCUSD/ETHUSD.",
+      "Ethereum network upgrade testnet finalization expected late June\u2014check developer channels for 2026-06-27 announcements that may impact ETHUSD sentiment.",
+      "U.S. weekend macro: any Federal Reserve speaker comments on digital asset regulation or CBDC pilots (low probability but high impact for crypto pairs).",
+      "SOLUSD correlation watch: if BTC rallies >3% on weekend momentum, SOL typically exhibits 1.5x beta\u2014prepare for regime shift from stable to volatile.",
+      "Weekend liquidity thins after 2026-06-27 00:00 UTC: widen BARUSD/XRPUSD stops by 20% to avoid noise-driven stop-outs in low-volume conditions.",
+      "China/Asia Sunday night reopening (2026-06-29 00:00 HKT): pre-position for Monday gap risk if any PBoC or regulatory headlines emerge over the weekend."
+    ],
+    "model_used": "claude-sonnet-4-5",
+    "generated_at": "2026-06-26T13:40:50.898644Z"
   }
 }

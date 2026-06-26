@@ -179,3 +179,59 @@ class PreLiveValidationReport(BaseModel):
     confidence: float = Field(ge=0, le=1)
     model_used: str = "local_fallback"
     generated_at: datetime
+
+
+# ---------- DAILY: one-day round summary (Ctrl+C / round-end PDF via Pydantic AI) ----------
+class SymbolHistoricalStats(BaseModel):
+    symbol: str
+    n_trades: int
+    wins: int
+    losses: int
+    net_pnl: float
+    win_rate: float
+
+
+class HistoricalTradeStats(BaseModel):
+    """Aggregate over every file in data/trade_logs/."""
+
+    total_trades: int
+    total_net_pnl: float
+    win_rate: float
+    log_files_read: int
+    per_symbol: list[SymbolHistoricalStats] = Field(default_factory=list)
+
+
+class DailyReportKPIs(BaseModel):
+    """Typed quantitative input for the daily Pydantic AI agent."""
+
+    report_date: str
+    next_calendar_date: str
+    round: int
+    trader_persona_name: str
+    historical: HistoricalTradeStats
+    today_trades: list[dict] = Field(default_factory=list)
+    last_round_summary: dict = Field(default_factory=dict)
+    last_round_report: dict = Field(default_factory=dict)
+    pre_live_briefing: dict = Field(default_factory=dict)
+    macro_event_note: str = ""
+    validated_manifest: dict = Field(default_factory=dict)
+    edge_stats: dict = Field(default_factory=dict)
+    validation_report_summary: dict = Field(default_factory=dict)
+
+
+class DailyRoundReport(BaseModel):
+    """One-day executive briefing — Pydantic AI agent narrates; numbers from DailyReportKPIs."""
+
+    report_date: str  # e.g. "2026-06-26"
+    executive_summary: str
+    validation_strategy: str
+    historical_trade_roundup: str
+    log_insights: str
+    validated_bucket_performance: str
+    trader_name: str
+    trader_reflections: list[str] = Field(default_factory=list)
+    next_day_actions: list[str] = Field(default_factory=list)
+    crypto_events_watchlist: list[str] = Field(default_factory=list)
+    confidence: float = Field(ge=0, le=1, default=0.6)
+    model_used: str = "local_fallback"
+    generated_at: datetime

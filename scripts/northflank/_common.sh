@@ -33,7 +33,7 @@ _wire_volume() {
     export QUANTHACK_HISTORY_DIR="$repo_path"
     echo "==> History: $(ls "${repo_path}"/*_m15.parquet 2>/dev/null | wc -l | tr -d ' ') parquet file(s) in $repo_path"
   elif [ "$sub" = "history" ] && [ "$count" -eq 0 ]; then
-    echo "WARNING: No *_m15.parquet found. Mount volume at /app/data/history and upload parquet." >&2
+    echo "WARNING: No *_m15.parquet found. Mount volume at /app/data/history, run upload-help job, upload parquet." >&2
   fi
 }
 

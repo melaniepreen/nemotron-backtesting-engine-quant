@@ -12,6 +12,8 @@ import json
 import logging
 from typing import Any
 
+import pathlib
+
 from quanthack.config import Settings
 
 logger = logging.getLogger(__name__)
@@ -186,6 +188,15 @@ def run_round_end_feedback(
         write_report(kpis, path=path)
     except Exception as exc:
         logger.warning("Strategy report skipped: %s", exc)
+
+    # One-day Claude PDF on Desktop (Ctrl+C / round rollover).
+    try:
+        from quanthack.feedback.daily_report import write_daily_report
+
+        _, pdf_path = write_daily_report(settings, trades=trades, params_path=pathlib.Path(path))
+        logger.info("Daily PDF report: %s", pdf_path)
+    except Exception as exc:
+        logger.warning("Daily PDF report skipped: %s", exc)
 
     with open(path, encoding="utf-8") as f:
         return json.load(f)

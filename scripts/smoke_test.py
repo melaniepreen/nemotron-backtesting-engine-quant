@@ -294,6 +294,25 @@ def test_round_end():
     print(f"  local summary: {summary}")
 
 
+def test_daily_report_fallback():
+    from quanthack.feedback.daily_report import _fallback_daily_report, build_daily_report_kpis
+
+    settings = _load_settings()
+    kpis = build_daily_report_kpis(settings, trades=[{"symbol": "BTCUSD", "profit": 10.0}])
+    report = _fallback_daily_report(kpis)
+    assert report.report_date
+    assert report.executive_summary
+    assert report.historical_trade_roundup
+    assert report.trader_name
+    assert len(report.trader_reflections) >= 1
+    assert len(report.next_day_actions) >= 1
+    assert len(report.crypto_events_watchlist) >= 1
+    print(
+        f"  daily report fallback: {report.report_date} trader={report.trader_name} "
+        f"reflections={len(report.trader_reflections)}"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Section 9 — API key presence (warns only)
 # ---------------------------------------------------------------------------
@@ -342,6 +361,7 @@ SECTIONS = {
     "risk":     ("6. Stops & circuit breaker",     test_risk),
     "fallback": ("7. Fallback agent",              test_fallback),
     "roundend": ("8. Round-end summary",           test_round_end),
+    "daily":    ("8b. Daily report fallback",      test_daily_report_fallback),
     "apikeys":  ("9. API key presence",            test_api_keys),
     "mt5":      ("10. MT5 connectivity",           test_mt5),
 }

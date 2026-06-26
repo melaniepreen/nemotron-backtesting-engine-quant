@@ -730,8 +730,10 @@ def main() -> None:
         )
         if n_hist == 0:
             logger.error(
-                "No *_m15.parquet in %s. Upload history to your Northflank volume and mount at "
-                "/app/data/history (or set QUANTHACK_HISTORY_DIR). Checked also /app/data/history.",
+                "No *_m15.parquet in %s. Run the upload-help job, mount volume at "
+                "/app/data/history, then: northflank upload job file --job upload-help "
+                "--localPath data/history/ --remotePath /app/data/history/",
+                hist_dir,
             )
     else:
         try:

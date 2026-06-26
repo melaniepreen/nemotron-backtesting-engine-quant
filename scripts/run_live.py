@@ -95,6 +95,9 @@ def run_round_end(
     print("\n=== Round-end summary ===")
     print(json.dumps(summary, indent=2, default=str))
     print("=========================\n")
+    daily = updated.get("last_daily_report", {})
+    if daily:
+        print(f"Daily PDF report date: {daily.get('report_date', 'n/a')} (see Desktop)\n")
 
 
 def main() -> None:
