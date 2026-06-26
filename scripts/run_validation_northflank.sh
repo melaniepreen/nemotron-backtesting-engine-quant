@@ -9,13 +9,9 @@ cd "$(dirname "$0")/.."
 export PYTHONUTF8=1
 export PYTHONPATH="${PYTHONPATH:-}:src"
 
-if command -v python3 >/dev/null 2>&1; then
-  PYTHON=python3
-else
-  PYTHON=python
-fi
+source "$(dirname "$0")/northflank/_common.sh"
 
-"$PYTHON" scripts/run_validation.py \
+run_py scripts/run_validation.py \
   --fast \
   --days 0 \
   --train-years 1 \

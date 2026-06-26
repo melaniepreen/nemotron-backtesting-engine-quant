@@ -6,7 +6,7 @@ OUT="${SHARD_DIR}/shard_vg_forex.json"
 JOBS="${VALIDATION_JOBS:-$(nproc 2>/dev/null || echo 4)}"
 echo "==> VG-Regime / forex -> ${OUT} (jobs=${JOBS})"
 
-"$PYTHON" scripts/run_validation.py \
+run_py scripts/run_validation.py \
   --days 0 \
   --no-mt5 \
   --method visibility_geometric \
