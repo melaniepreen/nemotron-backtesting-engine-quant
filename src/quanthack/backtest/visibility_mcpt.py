@@ -1,8 +1,10 @@
 """Visibility-Geometric strategy validation — same 4-stage MCPT gate as EMA.
 
-Bucket B: build a visibility graph on rolling M15 windows; structured geometry
-→ trend-follow, choppy geometry → mean-revert. Grid-search (window, threshold),
-then in-sample MCPT, walk-forward, walk-forward MCPT. Profitability gate only.
+VG-Regime Trader (bucket `visibility_geometric`): HVG on rolling M15 windows
+(Lacasa et al. 2008; geometry motivation from Gregnanin et al. 2026 Time-Geometric,
+arXiv:2605.21192). Structured geometry → trend-follow; choppy → mean-revert.
+Grid-search (window, threshold), then in-sample MCPT, walk-forward, walk-forward MCPT.
+Profitability gate only — not forecast R².
 """
 
 from __future__ import annotations

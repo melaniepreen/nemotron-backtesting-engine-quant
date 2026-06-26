@@ -33,6 +33,36 @@ import numpy as np
 # calmer pairs; higher alpha = faster reaction.
 LAM_GRID: list[float] = [0.02, 0.05, 0.08, 0.10, 0.15, 0.20, 0.30]
 
+# M15 bar counts per calendar year (approximate; used when --train-years is set).
+M15_BARS_PER_YEAR_FOREX = 96 * 252  # ~96 M15 bars / FX session day, 252 days
+M15_BARS_PER_YEAR_247 = int(365.25 * 24 * 4)  # crypto / 24-7 markets
+
+
+def bars_per_year_m15(symbol: str, *, crypto_symbols: frozenset[str] | set[str]) -> int:
+    """Approximate M15 bars in one calendar year for walk-forward sizing."""
+    if symbol in crypto_symbols:
+        return M15_BARS_PER_YEAR_247
+    return M15_BARS_PER_YEAR_FOREX
+
+
+def resolve_walk_forward_bars(
+    symbol: str,
+    *,
+    train_years: float = 1.0,
+    step_years: float = 0.25,
+    train_bars: int | None = None,
+    step_bars: int | None = None,
+    crypto_symbols: frozenset[str] | set[str] = frozenset(),
+) -> tuple[int, int]:
+    """Convert year-based walk-forward windows to bar counts (per symbol).
+
+    Explicit ``train_bars`` / ``step_bars`` override the year fractions when set.
+    """
+    bpy = bars_per_year_m15(symbol, crypto_symbols=crypto_symbols)
+    train = train_bars if train_bars is not None else max(1, int(train_years * bpy))
+    step = step_bars if step_bars is not None else max(1, int(step_years * bpy))
+    return train, step
+
 
 # ---------------------------------------------------------------------------
 # Strategy primitives

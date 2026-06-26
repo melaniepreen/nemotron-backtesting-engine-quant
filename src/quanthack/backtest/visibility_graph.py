@@ -2,8 +2,8 @@
 
 Builds a horizontal visibility graph on a price window and derives a lightweight
 regime label: *structured* seas (periodic / trending geometry) vs *choppy* random
-seas. Used offline in validation and live as a deterministic rule — no GNN in the
-trading loop.
+seas. Inspired by Lacasa et al. (2008) HVG and Gregnanin et al. (2026) Time-Geometric
+framework (arXiv:2605.21192); live VG-Regime Trader uses degree→regime rules only — no GNN.
 """
 
 from __future__ import annotations

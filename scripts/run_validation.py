@@ -24,6 +24,9 @@ Usage (PowerShell):
 Fast / Northflank (history cache, EMA-only, parallel symbols):
     $env:PYTHONUTF8=1; python scripts/run_validation.py --fast --days 0
     bash scripts/run_validation_northflank.sh
+
+History windows (defaults): EMA uses the trailing 3 calendar years; visibility-geometric
+uses the trailing 5 years. Walk-forward train/step are separate (--train-years / --step-years).
 """
 
 from __future__ import annotations
@@ -49,6 +52,8 @@ from quanthack.backtest.deflated_sharpe import deflated_sharpe_ratio, sharpe_per
 from quanthack.backtest.mcpt import (
     LAM_GRID,
     benjamini_hochberg,
+    bars_per_year_m15,
+    resolve_walk_forward_bars,
     strategy_returns,
     validate_symbol,
 )
@@ -200,6 +205,21 @@ def _trim_close(close: np.ndarray, max_bars: int | None) -> np.ndarray:
     return close
 
 
+def _resolve_history_bars(
+    symbol: str,
+    history_years: float | None,
+    max_bars_override: int | None,
+    *,
+    crypto_symbols: frozenset[str] | set[str],
+) -> int | None:
+    """Trailing M15 bar cap from calendar years, or an explicit --max-bars override."""
+    if max_bars_override is not None:
+        return max_bars_override
+    if history_years is None:
+        return None
+    return max(1, int(history_years * bars_per_year_m15(symbol, crypto_symbols=crypto_symbols)))
+
+
 @dataclass
 class _SymbolOutcome:
     symbol: str
@@ -251,117 +271,137 @@ def _validate_single_symbol(
     cpcv_test_groups: int,
     cpcv_embargo: float,
     sma_regime: int,
-    max_bars: int | None,
+    ema_max_bars: int | None,
+    vg_max_bars: int | None,
 ) -> _SymbolOutcome:
-    close = _trim_close(bars["close"].to_numpy(dtype=float), max_bars)
+    close_full = bars["close"].to_numpy(dtype=float)
     min_bars = train + 2 * step
-    if len(close) < min_bars:
-        return _SymbolOutcome(
-            symbol, {"error": "insufficient_data", "num_bars": len(close)},
-            None, None, {}, len(close), source,
-            error=f"insufficient_data ({len(close)} bars)",
-        )
 
     sym_result: dict = {}
     sym_validated: dict = {}
     ema_pending: dict | None = None
     vg_pending: dict | None = None
+    bars_used = 0
 
     if run_ema:
-        result = validate_symbol(
-            close, symbol, cost=cost,
-            train=train, step=step,
-            insample_perm=insample_perm, wf_perm=wf_perm,
-            alpha=alpha,
-        )
-        sym_result["ema"] = result.to_dict()
-
-        cpcv_res = None
-        dsr_res = None
-        if finals_gate:
-            cpcv_res = cpcv_validate(
-                close, cost=cost, n_groups=cpcv_groups,
-                test_groups=cpcv_test_groups, embargo_pct=cpcv_embargo,
+        close_ema = _trim_close(close_full, ema_max_bars)
+        bars_used = max(bars_used, len(close_ema))
+        if len(close_ema) < min_bars:
+            sym_result["ema"] = {
+                "error": "insufficient_data",
+                "num_bars": len(close_ema),
+                "history_bars_cap": ema_max_bars,
+            }
+        else:
+            result = validate_symbol(
+                close_ema, symbol, cost=cost,
+                train=train, step=step,
+                insample_perm=insample_perm, wf_perm=wf_perm,
+                alpha=alpha,
             )
-            trials = [sharpe_per_obs(strategy_returns(close, lam, cost)) for lam in LAM_GRID]
-            best_ret = strategy_returns(close, result.insample_lambda, cost)
-            dsr_res = deflated_sharpe_ratio(best_ret, trials)
-            sym_result["ema"]["cpcv"] = cpcv_res.to_dict()
-            sym_result["ema"]["dsr"] = dsr_res
+            sym_result["ema"] = result.to_dict()
 
-        if finals_gate:
-            ema_pending = {
-                "result": result,
-                "cpcv": cpcv_res,
-                "dsr": dsr_res,
-                "combined_p": max(result.insample_p, result.wf_p),
-            }
-        elif result.passed:
-            sym_validated["ema"] = {
-                "expert": "stable",
-                "method": "ema",
-                "lambda": result.insample_lambda,
-                "insample_pf": round(result.insample_pf, 4),
-                "insample_p": round(result.insample_p, 4),
-                "wf_pf": result.wf.get("profit_factor", 0.0),
-                "wf_p": round(result.wf_p, 4),
-            }
+            cpcv_res = None
+            dsr_res = None
+            if finals_gate:
+                cpcv_res = cpcv_validate(
+                    close_ema, cost=cost, n_groups=cpcv_groups,
+                    test_groups=cpcv_test_groups, embargo_pct=cpcv_embargo,
+                )
+                trials = [
+                    sharpe_per_obs(strategy_returns(close_ema, lam, cost)) for lam in LAM_GRID
+                ]
+                best_ret = strategy_returns(close_ema, result.insample_lambda, cost)
+                dsr_res = deflated_sharpe_ratio(best_ret, trials)
+                sym_result["ema"]["cpcv"] = cpcv_res.to_dict()
+                sym_result["ema"]["dsr"] = dsr_res
+
+            if finals_gate:
+                ema_pending = {
+                    "result": result,
+                    "cpcv": cpcv_res,
+                    "dsr": dsr_res,
+                    "combined_p": max(result.insample_p, result.wf_p),
+                }
+            elif result.passed:
+                sym_validated["ema"] = {
+                    "expert": "stable",
+                    "method": "ema",
+                    "lambda": result.insample_lambda,
+                    "insample_pf": round(result.insample_pf, 4),
+                    "insample_p": round(result.insample_p, 4),
+                    "wf_pf": result.wf.get("profit_factor", 0.0),
+                    "wf_p": round(result.wf_p, 4),
+                }
 
     if run_vg:
-        v_result = validate_symbol_visibility(
-            close, symbol, cost=cost,
-            train=train, step=step,
-            insample_perm=min(50, insample_perm),
-            wf_perm=min(30, wf_perm),
-            alpha=alpha,
-        )
-        sym_result["visibility_geometric"] = v_result.to_dict()
-
-        v_cpcv = None
-        v_dsr = None
-        if finals_gate:
-            v_cpcv = cpcv_validate_visibility(
-                close, cost=cost, n_groups=cpcv_groups,
-                test_groups=cpcv_test_groups, embargo_pct=cpcv_embargo,
-            )
-            v_trials = [
-                sharpe_per_obs(vg_strategy_returns(close, w, t, cost))
-                for w, t in vg_grid()
-            ]
-            v_best = vg_strategy_returns(
-                close, v_result.insample_window, v_result.insample_threshold, cost,
-            )
-            v_dsr = deflated_sharpe_ratio(v_best, v_trials)
-            sym_result["visibility_geometric"]["cpcv"] = v_cpcv.to_dict()
-            sym_result["visibility_geometric"]["dsr"] = v_dsr
-
-        if finals_gate:
-            vg_pending = {
-                "result": v_result,
-                "cpcv": v_cpcv,
-                "dsr": v_dsr,
-                "combined_p": max(v_result.insample_p, v_result.wf_p),
+        close_vg = _trim_close(close_full, vg_max_bars)
+        bars_used = max(bars_used, len(close_vg))
+        if len(close_vg) < min_bars:
+            sym_result["visibility_geometric"] = {
+                "error": "insufficient_data",
+                "num_bars": len(close_vg),
+                "history_bars_cap": vg_max_bars,
             }
-        elif v_result.passed:
-            sym_validated["visibility_geometric"] = {
-                "expert": "visibility",
-                "method": "visibility_geometric",
-                "window": v_result.insample_window,
-                "threshold": v_result.insample_threshold,
-                "insample_pf": round(v_result.insample_pf, 4),
-                "insample_p": round(v_result.insample_p, 4),
-                "wf_pf": v_result.wf.get("profit_factor", 0.0),
-                "wf_p": round(v_result.wf_p, 4),
-            }
+        else:
+            v_result = validate_symbol_visibility(
+                close_vg, symbol, cost=cost,
+                train=train, step=step,
+                insample_perm=min(50, insample_perm),
+                wf_perm=min(30, wf_perm),
+                alpha=alpha,
+            )
+            sym_result["visibility_geometric"] = v_result.to_dict()
+
+            v_cpcv = None
+            v_dsr = None
+            if finals_gate:
+                v_cpcv = cpcv_validate_visibility(
+                    close_vg, cost=cost, n_groups=cpcv_groups,
+                    test_groups=cpcv_test_groups, embargo_pct=cpcv_embargo,
+                )
+                v_trials = [
+                    sharpe_per_obs(vg_strategy_returns(close_vg, w, t, cost))
+                    for w, t in vg_grid()
+                ]
+                v_best = vg_strategy_returns(
+                    close_vg, v_result.insample_window, v_result.insample_threshold, cost,
+                )
+                v_dsr = deflated_sharpe_ratio(v_best, v_trials)
+                sym_result["visibility_geometric"]["cpcv"] = v_cpcv.to_dict()
+                sym_result["visibility_geometric"]["dsr"] = v_dsr
+
+            if finals_gate:
+                vg_pending = {
+                    "result": v_result,
+                    "cpcv": v_cpcv,
+                    "dsr": v_dsr,
+                    "combined_p": max(v_result.insample_p, v_result.wf_p),
+                }
+            elif v_result.passed:
+                sym_validated["visibility_geometric"] = {
+                    "expert": "visibility",
+                    "method": "visibility_geometric",
+                    "window": v_result.insample_window,
+                    "threshold": v_result.insample_threshold,
+                    "insample_pf": round(v_result.insample_pf, 4),
+                    "insample_p": round(v_result.insample_p, 4),
+                    "wf_pf": v_result.wf.get("profit_factor", 0.0),
+                    "wf_p": round(v_result.wf_p, 4),
+                }
 
     if method == "donchian" and validate_symbol_donchian is not None:
+        donchian_cap = vg_max_bars or ema_max_bars
         open_ = bars["open"].to_numpy(dtype=float)
         high = bars["high"].to_numpy(dtype=float)
         low = bars["low"].to_numpy(dtype=float)
-        if max_bars and len(open_) > max_bars:
-            open_, high, low = open_[-max_bars:], high[-max_bars:], low[-max_bars:]
+        close_d = _trim_close(close_full, donchian_cap)
+        if donchian_cap and len(open_) > donchian_cap:
+            open_ = open_[-donchian_cap:]
+            high = high[-donchian_cap:]
+            low = low[-donchian_cap:]
         d_result = validate_symbol_donchian(
-            open_, high, low, close, symbol, cost=cost,
+            open_, high, low, close_d, symbol, cost=cost,
             train=train, step=step,
             insample_perm=insample_perm, wf_perm=wf_perm,
             alpha=alpha, sma_period=sma_regime,
@@ -380,7 +420,8 @@ def _validate_single_symbol(
             }
 
     return _SymbolOutcome(
-        symbol, sym_result, ema_pending, vg_pending, sym_validated, len(close), source,
+        symbol, sym_result, ema_pending, vg_pending, sym_validated,
+        bars_used or len(close_full), source,
     )
 
 
@@ -400,48 +441,60 @@ def _log_symbol_outcome(
 
     if run_ema and "ema" in sym_result:
         ema = sym_result["ema"]
-        result_passed = ema.get("passed", False)
-        flag = "PASS" if result_passed else "reject"
-        if finals_gate and "cpcv" in ema and "dsr" in ema:
-            cp = ema["cpcv"]
-            ds = ema["dsr"]
-            wf = ema.get("walk_forward", {})
-            logger.info(
-                "%-8s EMA lam=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f | "
-                "CPCV P+=%.2f PBO=%.2f DSR=%.2f -> %s",
-                symbol, ema["insample_lambda"], ema["insample_pf"], ema["insample_p"],
-                wf.get("profit_factor", 0.0), ema["wf_p"],
-                cp["prob_positive"], cp["pbo"], ds["dsr"], flag,
+        if ema.get("error") == "insufficient_data":
+            logger.warning(
+                "%-8s EMA: insufficient data (%d bars, cap=%s)",
+                symbol, ema.get("num_bars", 0), ema.get("history_bars_cap"),
             )
         else:
-            wf = ema.get("walk_forward", {})
-            logger.info(
-                "%-8s EMA lam=%.2f  IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f  -> %s",
-                symbol, ema["insample_lambda"], ema["insample_pf"], ema["insample_p"],
-                wf.get("profit_factor", 0.0), ema["wf_p"], flag,
-            )
+            result_passed = ema.get("passed", False)
+            flag = "PASS" if result_passed else "reject"
+            if finals_gate and "cpcv" in ema and "dsr" in ema:
+                cp = ema["cpcv"]
+                ds = ema["dsr"]
+                wf = ema.get("walk_forward", {})
+                logger.info(
+                    "%-8s EMA lam=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f | "
+                    "CPCV P+=%.2f PBO=%.2f DSR=%.2f -> %s",
+                    symbol, ema["insample_lambda"], ema["insample_pf"], ema["insample_p"],
+                    wf.get("profit_factor", 0.0), ema["wf_p"],
+                    cp["prob_positive"], cp["pbo"], ds["dsr"], flag,
+                )
+            else:
+                wf = ema.get("walk_forward", {})
+                logger.info(
+                    "%-8s EMA lam=%.2f  IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f  -> %s",
+                    symbol, ema["insample_lambda"], ema["insample_pf"], ema["insample_p"],
+                    wf.get("profit_factor", 0.0), ema["wf_p"], flag,
+                )
 
     if run_vg and "visibility_geometric" in sym_result:
         vg = sym_result["visibility_geometric"]
-        v_flag = "PASS" if vg.get("passed", False) else "reject"
-        wf = vg.get("walk_forward", {})
-        if finals_gate and "cpcv" in vg and "dsr" in vg:
-            cp, ds = vg["cpcv"], vg["dsr"]
-            logger.info(
-                "%-8s VG  w=%3d t=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f | "
-                "CPCV P+=%.2f PBO=%.2f DSR=%.2f -> %s",
-                symbol, vg["insample_window"], vg["insample_threshold"],
-                vg["insample_pf"], vg["insample_p"],
-                wf.get("profit_factor", 0.0), vg["wf_p"],
-                cp["prob_positive"], cp["pbo"], ds["dsr"], v_flag,
+        if vg.get("error") == "insufficient_data":
+            logger.warning(
+                "%-8s VG: insufficient data (%d bars, cap=%s)",
+                symbol, vg.get("num_bars", 0), vg.get("history_bars_cap"),
             )
         else:
-            logger.info(
-                "%-8s VG  w=%3d t=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f -> %s",
-                symbol, vg["insample_window"], vg["insample_threshold"],
-                vg["insample_pf"], vg["insample_p"],
-                wf.get("profit_factor", 0.0), vg["wf_p"], v_flag,
-            )
+            v_flag = "PASS" if vg.get("passed", False) else "reject"
+            wf = vg.get("walk_forward", {})
+            if finals_gate and "cpcv" in vg and "dsr" in vg:
+                cp, ds = vg["cpcv"], vg["dsr"]
+                logger.info(
+                    "%-8s VG  w=%3d t=%.2f IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f | "
+                    "CPCV P+=%.2f PBO=%.2f DSR=%.2f -> %s",
+                    symbol, vg["insample_window"], vg["insample_threshold"],
+                    vg["insample_pf"], vg["insample_p"],
+                    wf.get("profit_factor", 0.0), vg["wf_p"],
+                    cp["prob_positive"], cp["pbo"], ds["dsr"], v_flag,
+                )
+            else:
+                logger.info(
+                    "%-8s VG  w=%3d t=%.2f  IS pf=%5.2f p=%.3f | WF pf=%5.2f p=%.3f  -> %s",
+                    symbol, vg["insample_window"], vg["insample_threshold"],
+                    vg["insample_pf"], vg["insample_p"],
+                    wf.get("profit_factor", 0.0), vg["wf_p"], v_flag,
+                )
 
     if "donchian" in sym_result:
         d = sym_result["donchian"]
@@ -481,13 +534,21 @@ def _symbol_worker(payload: dict) -> _SymbolOutcome:
     """ProcessPool entry point — loads bars from disk, no MT5."""
     settings = Settings.load()
     symbol = payload["symbol"]
+    train, step = resolve_walk_forward_bars(
+        symbol,
+        train_years=payload["train_years"],
+        step_years=payload["step_years"],
+        train_bars=payload.get("train_bars"),
+        step_bars=payload.get("step_bars"),
+        crypto_symbols=frozenset(settings.crypto),
+    )
     bars, source = _load_bars_for_symbol(
         symbol, settings,
         mt5_ok=False, client=None,
         bars_count=payload["bars_count"],
         days=None,
     )
-    if bars is None or len(bars) < payload["train"] + 2 * payload["step"]:
+    if bars is None or len(bars) < train + 2 * step:
         n = 0 if bars is None else len(bars)
         return _SymbolOutcome(
             symbol, {"error": "insufficient_data", "num_bars": n},
@@ -495,13 +556,22 @@ def _symbol_worker(payload: dict) -> _SymbolOutcome:
             error=f"insufficient_data ({n} bars)",
         )
     cost = 1.5 * pip_size(symbol)
+    crypto = frozenset(settings.crypto)
+    ema_max = _resolve_history_bars(
+        symbol, payload.get("ema_history_years"), payload.get("max_bars"),
+        crypto_symbols=crypto,
+    )
+    vg_max = _resolve_history_bars(
+        symbol, payload.get("vg_history_years"), payload.get("max_bars"),
+        crypto_symbols=crypto,
+    )
     return _validate_single_symbol(
         symbol, bars, source, cost,
         run_ema=payload["run_ema"],
         run_vg=payload["run_vg"],
         method=payload["method"],
-        train=payload["train"],
-        step=payload["step"],
+        train=train,
+        step=step,
         insample_perm=payload["insample_perm"],
         wf_perm=payload["wf_perm"],
         alpha=payload["alpha"],
@@ -510,7 +580,8 @@ def _symbol_worker(payload: dict) -> _SymbolOutcome:
         cpcv_test_groups=payload["cpcv_test_groups"],
         cpcv_embargo=payload["cpcv_embargo"],
         sma_regime=payload["sma_regime"],
-        max_bars=payload["max_bars"],
+        ema_max_bars=ema_max,
+        vg_max_bars=vg_max,
     )
 
 def main() -> None:
@@ -524,8 +595,30 @@ def main() -> None:
     parser.add_argument("--crypto-only", action="store_true", help="Crypto only")
     parser.add_argument("--bars", type=int, default=20000, help="Cached M15 bars to pull (when --days is not used)")
     parser.add_argument("--days", type=int, default=365, help="Force-download this many days of M15 history (0 = use cached --bars instead)")
-    parser.add_argument("--train", type=int, default=2000, help="Walk-forward training window (bars)")
-    parser.add_argument("--step", type=int, default=250, help="Walk-forward step / OOS window (bars)")
+    parser.add_argument(
+        "--train-years", type=float, default=1.0,
+        help="Walk-forward training window in calendar years (default 1.0; ~24k FX bars, ~35k crypto bars)",
+    )
+    parser.add_argument(
+        "--step-years", type=float, default=0.25,
+        help="Walk-forward OOS step in calendar years (default 0.25 = ~3 months)",
+    )
+    parser.add_argument(
+        "--train", type=int, default=None,
+        help="Override training window in M15 bars (ignores --train-years when set)",
+    )
+    parser.add_argument(
+        "--step", type=int, default=None,
+        help="Override OOS step in M15 bars (ignores --step-years when set)",
+    )
+    parser.add_argument(
+        "--ema-history-years", type=float, default=3.0,
+        help="Trailing M15 history for EMA validation (default 3 calendar years)",
+    )
+    parser.add_argument(
+        "--vg-history-years", type=float, default=5.0,
+        help="Trailing M15 history for visibility-geometric validation (default 5 calendar years)",
+    )
     parser.add_argument("--insample-perm", type=int, default=200, help="In-sample permutations")
     parser.add_argument("--wf-perm", type=int, default=100, help="Walk-forward permutations")
     parser.add_argument("--alpha", type=float, default=0.05, help="Significance threshold for p-values")
@@ -541,10 +634,11 @@ def main() -> None:
     parser.add_argument("--no-pre-live-report", action="store_true",
                         help="Skip Nemotron/local pre-live briefing (JSON+PDF) after validation.")
     parser.add_argument("--fast", action="store_true",
-                        help="Speed preset: EMA-only, 50/25 permutations, last 60k bars, "
+                        help="Speed preset: EMA-only, 50/25 permutations, 3yr EMA history, "
                              "parallel symbols, skip MT5 + pre-live LLM report.")
     parser.add_argument("--max-bars", type=int, default=None,
-                        help="Use only the trailing N M15 bars (faster CPCV/MCPT on deep history).")
+                        help="Override trailing bar cap for both strategies "
+                             "(ignores --ema-history-years / --vg-history-years).")
     parser.add_argument("--no-mt5", action="store_true",
                         help="Never connect to MT5 (use history/parquet + pip cost estimate). "
                              "Auto-enabled with --days 0.")
@@ -557,16 +651,14 @@ def main() -> None:
         args.insample_perm = min(args.insample_perm, 50)
         args.wf_perm = min(args.wf_perm, 25)
         args.no_pre_live_report = True
-        if args.max_bars is None:
-            args.max_bars = 60_000
         if args.jobs == 1:
             args.jobs = max(1, os.cpu_count() or 1)
         args.no_mt5 = True
         if args.days != 0:
             args.days = 0
         logger.info(
-            "Fast mode: method=ema, perm=%d/%d, max_bars=%s, jobs=%d, no MT5",
-            args.insample_perm, args.wf_perm, args.max_bars, args.jobs,
+            "Fast mode: method=ema, perm=%d/%d, ema_history=%.1f yr, jobs=%d, no MT5",
+            args.insample_perm, args.wf_perm, args.ema_history_years, args.jobs,
         )
 
     if args.method == "donchian" and not _DONCHIAN_AVAILABLE:
@@ -620,6 +712,34 @@ def main() -> None:
         except Exception as exc:
             logger.warning("MT5 unavailable (%s) — will try disk parquet", exc)
 
+    crypto_set = frozenset(settings.crypto)
+    wf_example = resolve_walk_forward_bars(
+        symbols[0] if symbols else "EURUSD",
+        train_years=args.train_years,
+        step_years=args.step_years,
+        train_bars=args.train,
+        step_bars=args.step,
+        crypto_symbols=crypto_set,
+    )
+    logger.info(
+        "Walk-forward windows: train=%.2f yr, step=%.2f yr (example %s: %d train / %d OOS bars)",
+        args.train_years, args.step_years, symbols[0] if symbols else "EURUSD",
+        wf_example[0], wf_example[1],
+    )
+    example_sym = symbols[0] if symbols else "EURUSD"
+    ema_hist_example = _resolve_history_bars(
+        example_sym, args.ema_history_years, args.max_bars, crypto_symbols=crypto_set,
+    )
+    vg_hist_example = _resolve_history_bars(
+        example_sym, args.vg_history_years, args.max_bars, crypto_symbols=crypto_set,
+    )
+    logger.info(
+        "History windows: EMA=%.1f yr (%s bars), VG=%.1f yr (%s bars) on %s%s",
+        args.ema_history_years, ema_hist_example, args.vg_history_years, vg_hist_example,
+        example_sym,
+        " (--max-bars override)" if args.max_bars else "",
+    )
+
     report: dict = {"generated": datetime.now().isoformat(), "config": vars(args), "symbols": {}}
     validated: dict = {}
     ema_pending: dict = {}
@@ -633,8 +753,10 @@ def main() -> None:
             "run_ema": run_ema,
             "run_vg": run_vg,
             "method": args.method,
-            "train": args.train,
-            "step": args.step,
+            "train_years": args.train_years,
+            "step_years": args.step_years,
+            "train_bars": args.train,
+            "step_bars": args.step,
             "insample_perm": args.insample_perm,
             "wf_perm": args.wf_perm,
             "alpha": args.alpha,
@@ -643,6 +765,8 @@ def main() -> None:
             "cpcv_test_groups": cpcv_test_groups,
             "cpcv_embargo": cpcv_embargo,
             "sma_regime": args.sma_regime,
+            "ema_history_years": args.ema_history_years,
+            "vg_history_years": args.vg_history_years,
             "max_bars": args.max_bars,
             "commission_pips": args.commission_pips,
         }
@@ -674,29 +798,52 @@ def main() -> None:
             logger.warning("--jobs ignored unless --no-mt5 or --days 0 (MT5 is single-process)")
 
         for symbol in symbols:
+            train, step = resolve_walk_forward_bars(
+                symbol,
+                train_years=args.train_years,
+                step_years=args.step_years,
+                train_bars=args.train,
+                step_bars=args.step,
+                crypto_symbols=crypto_set,
+            )
             bars, source = _load_bars_for_symbol(
                 symbol, settings,
                 mt5_ok=mt5_ok, client=client if mt5_ok else None,
                 bars_count=args.bars, days=days,
             )
-            if bars is None or len(bars) < args.train + 2 * args.step:
+            if bars is None or len(bars) < train + 2 * step:
                 n = 0 if bars is None else len(bars)
-                logger.warning("%s: insufficient data (%d bars), skipping", symbol, n)
-                report["symbols"][symbol] = {"error": "insufficient_data", "num_bars": n}
+                logger.warning(
+                    "%s: insufficient data (%d bars, need >= %d), skipping",
+                    symbol, n, train + 2 * step,
+                )
+                report["symbols"][symbol] = {
+                    "error": "insufficient_data",
+                    "num_bars": n,
+                    "train_bars": train,
+                    "step_bars": step,
+                }
                 continue
 
             cost = cost_in_log_units(client, symbol, args.commission_pips) if mt5_ok else (
                 1.5 * pip_size(symbol)
             )
+            ema_max = _resolve_history_bars(
+                symbol, args.ema_history_years, args.max_bars, crypto_symbols=crypto_set,
+            )
+            vg_max = _resolve_history_bars(
+                symbol, args.vg_history_years, args.max_bars, crypto_symbols=crypto_set,
+            )
             outcome = _validate_single_symbol(
                 symbol, bars, source, cost,
                 run_ema=run_ema, run_vg=run_vg, method=args.method,
-                train=args.train, step=args.step,
+                train=train, step=step,
                 insample_perm=args.insample_perm, wf_perm=args.wf_perm,
                 alpha=args.alpha, finals_gate=args.finals_gate,
                 cpcv_groups=cpcv_groups, cpcv_test_groups=cpcv_test_groups,
                 cpcv_embargo=cpcv_embargo, sma_regime=args.sma_regime,
-                max_bars=args.max_bars,
+                ema_max_bars=ema_max,
+                vg_max_bars=vg_max,
             )
             report["symbols"][symbol] = outcome.sym_result
             _log_symbol_outcome(outcome, run_ema=run_ema, run_vg=run_vg, finals_gate=args.finals_gate)

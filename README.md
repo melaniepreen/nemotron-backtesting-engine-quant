@@ -4,13 +4,13 @@
 
 **Scoring:** `Final Score = 70% × Return Rank + 15% × Drawdown Rank + 10% × Sharpe Rank + 5% × Risk Discipline`
 
-**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. One strategy (EMA), one sizing rule (fixed fraction), and a rigorous validation gate. No black boxes, no Kelly, **no LLM in the trading loop**.
+**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. Offline validation runs **strategy buckets** (A/B today; **C** for future plug-ins) through the same MCPT + finals gate; survivors are horse-raced per symbol. One sizing rule (fixed fraction). No Kelly, **no LLM in the trading loop**, **no GNN at runtime** (Bucket B uses graph *geometry* only).
 
 **LLMs (offline reports only — never place orders):**
 
 | Model | Where | Purpose | Required? |
 |-------|--------|---------|-----------|
-| **None** | `pipeline.py` / `run_live.py` | Live signals = EMA + ATR stops only | — |
+| **None** | `pipeline.py` / `run_live.py` | Live signals = validated bucket expert (A/B/C…) + ATR stops | — |
 | **Claude** (`ANTHROPIC_API_KEY`) | `feedback/round_end.py` | Short round summary → `params.json["last_round_summary"]` | Optional (local fallback) |
 | **Nemotron 3 Ultra** | `feedback/strategy_report.py`, `feedback/validation_report.py` | Typed post-round / pre-live reports → `last_round_report`, `data/backtests/pre_live_briefing_*` | Optional (local fallback) |
 
@@ -23,29 +23,41 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
 ```
                     OFFLINE — run before trading
    ┌──────────────────────────────────────────────────────────┐
-   │  scripts/run_validation.py   (4-stage MCPT methodology)    │
+   │  scripts/run_validation.py   (4-stage MCPT; `--method both` default) │
    │                                                            │
-   │   1. In-sample optimisation     grid-search EMA lambda     │
+   │   Bucket A — EMA (`method: ema`)                           │
+   │   Bucket B — VG-Regime (`method: visibility_geometric`)      │
+   │   Bucket C — Custom / future (`method: <your_id>`) ······    │
+   │            e.g. Donchian breakout, learned models (planned)  │
+   │                                                            │
+   │   Dev data: `data/history/*_m15.parquet` (typ. 2022–2026)   │
+   │   Per bucket: optimiser → best params (λ, window/threshold, │
+   │   lookback, patterns, or offline NN weights — Bucket C)     │
+   │                                                            │
+   │   1. In-sample optimisation     best params on history      │
    │   2. In-sample MCPT             p-value vs permuted data    │
    │   3. Walk-forward test          rolling re-optimise + OOS   │
    │   4. Walk-forward MCPT          p-value on unseen data      │
    │                                                            │
    │   PASS only if both p <= 0.05 AND walk-forward PF > 1       │
+   │   (+ finals CPCV / DSR / PBO / FDR when --finals-gate)    │
    └─────────────────────────────┬──────────────────────────────┘
                                  │ writes survivors
                                  ▼
-                  config/params.json  "validated": { SYMBOL: {lambda} }
+                  config/params.json  "validated": { SYMBOL: { method, ... } }
                                  │
    ════════════════════════════ │ ════════════════════════════
                     LIVE — scripts/run_live.py
                                  ▼
               ┌──────────────────────────────┐
-              │  Validated-only gate         │  skip any symbol not proven
+              │  Validated-only gate         │  symbol ∈ "validated"
+              │  (bucket-agnostic)           │  any `method` id allowed
               └───────────────┬──────────────┘
                               ▼
               ┌──────────────────────────────┐
-              │  EMA Expert                  │  buy if EMA > price, else sell
-              │  (lambda from validation)    │  (one-sided EMA, mean reversion)
+              │  Expert dispatch on `method` │  A → EMAExpert
+              │  (params from validation)    │  B → VisibilityExpert
+              │                              │  C → future *Expert (plug-in)
               └───────────────┬──────────────┘
                               ▼ direction + ATR stops
               ┌──────────────────────────────┐
@@ -73,13 +85,13 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
               fall back to a tiny safe SMA on EURCHF
 ```
 
-**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, a visibility-graph "volatile expert", and Kelly sizing. It lost money because the signal was never validated for *profitability* — only for forecast accuracy — and Kelly amplified the estimation error of a non-existent edge. The system is now stripped to a single EMA rule that must survive a Monte Carlo permutation test before it is allowed to trade, sized with a flat, predictable fraction of equity.
+**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, an unvalidated visibility-graph expert, and Kelly sizing. It lost money because signals were tuned for *forecast accuracy*, not *profitability*. The system now uses a **bucket registry**: each strategy idea (EMA, VG-Regime, future Donchian / custom / neural) implements the same offline template — development history → in-sample optimiser → 4-stage MCPT → optional finals guards → write `"method"` + params to `validated`. Live only dispatches experts for symbols that passed; `--method both` horse-races A vs B today; additional buckets plug in the same gate when implemented.
 
 ---
 
 ## 2. Getting Backtest Data (do this first)
 
-The MT5 demo feed only holds ~2 weeks of M15 history per symbol — far too little to validate anything. So we import **3–5 years of deep history** from free sources into `data/history/{SYMBOL}_m15.parquet`, which the validator reads first (priority: imported history → MT5 live feed → competition training parquet).
+The MT5 demo feed only holds ~2 weeks of M15 history per symbol — far too little to validate anything. Import deep history into `data/history/{SYMBOL}_m15.parquet` (validator reads this first). **Import at least 5 years** if you validate VG; **3 years** is enough for EMA-only runs.
 
 ### Forex — HistData.com (free 1-minute data)
 
@@ -118,8 +130,11 @@ This pages back through `fetch_ohlcv` and writes `data/history/{SYMBOL}_m15.parq
 
 ```powershell
 # --days 0 skips the shallow MT5 download and uses the imported cache
-.\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+# Defaults: EMA on trailing 3yr, VG on trailing 5yr; walk-forward 1yr train / 3mo OOS
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 ```
+
+Import **≥ 5 years** of parquet if you run `--method both` or `visibility_geometric` (VG needs 5yr; EMA only needs 3yr). See [§3 — Where to edit validation settings](#where-to-edit-validation-settings) for all knobs.
 
 ---
 
@@ -127,13 +142,76 @@ This pages back through `fetch_ohlcv` and writes `data/history/{SYMBOL}_m15.parq
 
 `src/quanthack/backtest/mcpt.py` + `scripts/run_validation.py`
 
-A strategy is only trusted if it survives **all four** stages, in order:
+Every bucket — present or future — follows the same contract: **optimise on development data → MCPT → walk-forward → write survivors to `"validated"`**. Live trading never runs a bucket that failed the gate.
+
+### Strategy buckets (A / B / C)
+
+| Bucket | `method` id | Status | Idea | Development data | Optimiser selects |
+|--------|-------------|--------|------|------------------|-------------------|
+| **A** | `ema` | **Live** | One-sided EMA mean-reversion | Trailing **3 yr** M15 (default), e.g. 2022–2026 | Best **λ** (`LAM_GRID`) |
+| **B** | `visibility_geometric` | **Live** | VG-Regime (HVG degree → trend vs fade) | Trailing **5 yr** M15 (default) | Best **(window, threshold)** |
+| **C** | *user-defined* e.g. `donchian`, `custom_*` | **Future / plug-in** | User strategy — e.g. **Donchian breakout**, patterns, **offline-trained NN** (frozen weights live) | Your import window (typ. **2022–2026**) | Best lookback / channel / pattern params / checkpoint |
+
+**How to test any model (today vs future):**
+
+1. Import or point at M15 parquet under `data/history/` (2022–2026 or longer).
+2. Implement Bucket **C** as: `{id}_mcpt.py` (4-stage gate) + `{Id}Expert` in `agents/` + dispatch branch in `pipeline.py` on `validated[sym]["method"]`.
+3. Run `run_validation.py --method <id>` (or extend `--method both` to multi-bucket horse-race).
+4. Survivors merge into `params.json`; live reads `"method"` — **no bypass without `--force`**.
+
+CLI today: `--method ema | visibility_geometric | both` (A vs B horse-race). **`donchian`** is reserved in the CLI for an early **Bucket C** example when `donchian_mcpt` is present.
+
+**Validated-only gate (live):** If `"validated"` is non-empty, `run_live.py` / `pipeline.py` **skips every symbol not listed**. For each listed symbol, `"method"` chooses the expert (A/B/C). The gate does **not** hard-code EMA — it only admits symbols that passed offline MCPT for whatever bucket won. Empty `"validated"` ⇒ stand aside (unless `--force`, which defaults to Bucket A params).
+
+### Where to edit validation settings
+
+Use this table when you want to change how much history is tested, how walk-forward rolls, or how strict the gate is.
+
+| What you want to change | Where to edit | Default |
+|-------------------------|---------------|---------|
+| **Trailing history — EMA** (how far back EMA is validated) | CLI `--ema-history-years` in `scripts/run_validation.py`, or `scripts/run_validation_northflank.sh` | **3** calendar years |
+| **Trailing history — VG** (how far back visibility-graph is validated) | CLI `--vg-history-years` | **5** calendar years |
+| **Walk-forward train window** (re-optimise params on each fold) | CLI `--train-years` (or bar override `--train`) | **1** year |
+| **Walk-forward OOS step** (unseen window per fold) | CLI `--step-years` (or bar override `--step`) | **0.25** yr (~3 months) |
+| **Cap both strategies to N bars** (ignores year flags) | CLI `--max-bars` | off |
+| **MCPT permutation counts** | CLI `--insample-perm`, `--wf-perm` | 200 / 100 |
+| **Which buckets to run** | CLI `--method ema \| visibility_geometric \| both` (+ future ids) | `both` (A vs B horse-race) |
+| **Finals gate thresholds** (CPCV P+, PBO, DSR, FDR α) | `config/defaults.yaml` → `finals.gate` | P+ ≥ 0.80, PBO < 0.10, DSR > 0.5 |
+| **CPCV split geometry** (groups, test groups, embargo) | `config/defaults.yaml` → `validation` | 8 groups, 2 test, 1% embargo |
+| **EMA λ search grid** | `src/quanthack/backtest/mcpt.py` → `LAM_GRID` | `{0.02 … 0.30}` |
+| **VG (window, threshold) grid** | `src/quanthack/backtest/visibility_mcpt.py` → `WINDOW_GRID`, `THRESHOLD_GRID` | windows 32/48, thresholds 0.45/0.55 |
+| **VG live fallbacks** (only when gate bypassed) | `config/defaults.yaml` → `visibility_geometric.default_window` / `default_threshold` | 48 / 0.50 |
+| **Northflank / CI preset** | `scripts/run_validation_northflank.sh` | `--fast`, `--ema-history-years 3`, `--vg-history-years 5` |
+| **CLI defaults (permanent)** | `scripts/run_validation.py` → `parser.add_argument(..., default=…)` near `main()` | see `--help` |
+
+**Two different “training” concepts:**
+
+1. **History window** (`--ema-history-years`, `--vg-history-years`) — total trailing M15 bars fed into validation. EMA uses 3yr; VG uses 5yr because the graph needs more regime samples.
+2. **Walk-forward train window** (`--train-years`, `--step-years`) — *inside* that history, how long each in-sample re-optimisation window is and how much unseen data follows (default 1yr train → 3mo OOS, repeated).
+
+**Typical commands:**
+
+```powershell
+# Both buckets, defaults (3yr EMA / 5yr VG, 1yr WF train, 3mo WF step):
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
+
+# Explicit overrides:
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 `
+  --ema-history-years 3 --vg-history-years 5 --train-years 1 --step-years 0.25
+
+# See all flags:
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --help
+```
+
+Survivors land in `config/params.json` under `"validated"` — that file is **output**, not input for training windows. Each entry includes `"method": "ema" | "visibility_geometric" | <future id>`. Horse-race picks highest walk-forward PF among buckets that passed. Live dispatches: **A** → `EMAExpert`, **B** → `VisibilityExpert`, **C** → your expert when wired. Nothing outside `"validated"` trades (unless `--force`).
+
+A strategy is only trusted if it survives **all four** stages, in order (same template for every bucket):
 
 | Stage | What it answers | Method |
 |------|------------------|--------|
-| 1. In-sample optimisation | What is the best EMA λ on history? | Grid-search λ ∈ {0.02 … 0.30}, pick highest profit factor |
+| 1. In-sample optimisation | What are the best params on history? | Grid-search bucket params (A: λ; B: window/threshold; C: your grid) |
 | 2. In-sample MCPT | Is that edge real, or curve-fit to noise? | Re-optimise on N shuffled copies of the data; p = fraction of shuffles that beat the real edge |
-| 3. Walk-forward test | Does it work on *unseen* data? | Re-optimise on a rolling window, trade the next window, repeat; measure OOS profit factor |
+| 3. Walk-forward test | Does it work on *unseen* data? | Re-optimise on a rolling **1-year** window, trade the next **~3 months**, repeat; measure OOS profit factor |
 | 4. Walk-forward MCPT | Is the OOS result significant? | Permute the unseen region, re-run the whole walk-forward N times, compute a p-value |
 
 **Pass criteria:** in-sample p ≤ 0.05 **AND** walk-forward p ≤ 0.05 **AND** walk-forward profit factor > 1.
@@ -142,28 +220,27 @@ A strategy is only trusted if it survives **all four** stages, in order:
 
 Shuffling the bar-to-bar returns destroys serial structure while keeping the return distribution identical. A strategy with a genuine edge relies on that serial structure, so it should perform far worse on the shuffles. If the real edge isn't better than ~95% of random shuffles, it is noise and we refuse to trade it.
 
-### The strategy being tested
+### The strategies being tested
 
-A single one-sided EMA. Position is **long when the EMA sits above price, short when below** (mean reversion). The live `EMAExpert` uses exactly this rule, so the backtest and the live signal are identical — no drift between what was validated and what trades.
+**Bucket A (EMA):** one-sided EMA mean-reversion — long when EMA sits above price, short when below. **Bucket B (VG-Regime):** HVG degree → trend-follow or mean-revert (§4b). **Bucket C:** your rule, same MCPT shell. Live experts mirror the backtest for whichever `"method"` won validation — no drift between offline and live.
 
 ### Running it
 
 ```powershell
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py
-# Useful flags:
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
+# Useful flags (full list: --help; see §3 "Where to edit validation settings"):
+#   --ema-history-years 3 --vg-history-years 5   trailing history per bucket
+#   --train-years 1 --step-years 0.25              walk-forward train / OOS step
 #   --forex-only            FX pairs only
-#   --bars 20000            how many M15 bars to pull from MT5
-#   --train 2000 --step 250 walk-forward window sizes
+#   --bars 20000            how many M15 bars to pull from MT5 (when not using --days 0)
 #   --insample-perm 200 --wf-perm 100   permutation counts
 #   --symbol EURUSD         one symbol
 #   --no-write              report only, don't touch params.json
 ```
 
-Survivors (with their chosen λ) are written to `config/params.json` under `"validated"`. The live pipeline trades nothing else.
-
 ---
 
-## 4. The EMA Expert
+## 4. Bucket A — EMA Expert (`method: ema`)
 
 `src/quanthack/agents/stable_expert.py` (`EMAExpert`)
 
@@ -175,6 +252,82 @@ side     = "buy" if forecast > price else "sell"
 λ per symbol comes from the validation result in `params.json`. If a symbol has no validated λ (and you bypass the gate), it falls back to `ema_lambda_default` (0.10 in `config/defaults.yaml`).
 
 Only one-sided EMAs are used — never centred / two-sided MAs, which need future bars and are invalid for live forecasting (Hyndman).
+
+---
+
+## 4b. Bucket B — VG-Regime Trader (`method: visibility_geometric`)
+
+**Concrete name:** **VG-Regime Trader (VGRT)** — the live class is `VisibilityExpert`; validation bucket id is `visibility_geometric`.
+
+**Academic lineage:** The graph construction follows the **horizontal visibility graph (HVG)** of Lacasa et al. (2008), which maps a univariate series to a graph whose topology reflects periodic, random, or fractal structure. Gregnanin et al. (2026) propose the **Time-Geometric model** — visibility graphs fed into graph neural networks for *forecasting* — and show statistically significant gains on financial series ([arXiv:2605.21192v1](https://arxiv.org/abs/2605.21192)). **This repo does not run their GNN forecaster live.** We adapt the *geometric regime idea* into a deterministic, profitability-gated rule that survives the same 4-stage MCPT as EMA.
+
+| Paper | Role here |
+|-------|-----------|
+| Lacasa, Luque, Ballesteros, Luque & Nuño (2008), *PNAS* — visibility graphs | HVG adjacency on each M15 price window (`visibility_graph.py`) |
+| Gregnanin, De Smedt, Gnecco & Parton (2026), arXiv:2605.21192 — Time-Geometric model | Motivation: geometry of the series carries signal beyond pure time-lags; we use HVG degree as a lightweight regime feature instead of a GNN head |
+
+### Signal (live = backtest)
+
+On each bar, take the trailing **window** of closes (validated grid: 32 or 48 bars ≈ 8–12 h on M15). Build the HVG and compute **normalised average degree** (mean node degree ÷ \((n-1)\)).
+
+```
+degree_norm = mean_adjacency_degree / (window - 1)
+
+if degree_norm >= threshold:   # "structured seas" — periodic / trending geometry (Lacasa: regular-like graph)
+    regime = trend
+    side   = buy if price > price[-9] else sell    # ~2 h momentum, sail with the swell
+else:                          # "choppy seas" — random-like graph
+    regime = mean_revert
+    side   = buy if price < mean(window) else sell # fade the stretch
+```
+
+`threshold` and `window` come from validation (`params.json` → `"window"`, `"threshold"`), not from an LLM or online learner.
+
+### Validation (`visibility_mcpt.py`)
+
+Same four stages as EMA, different parameter grid:
+
+| Stage | VG-Regime |
+|-------|-----------|
+| 1. In-sample optimise | Grid \((window, threshold)\) ∈ `{32,48} × {0.45,0.55}`, maximise profit factor |
+| 2. In-sample MCPT | 200 permutations (default), same p ≤ 0.05 gate |
+| 3. Walk-forward | Re-optimise \((window, threshold)\) on each train window, trade OOS |
+| 4. Walk-forward MCPT | 100 permutations (default) on OOS region |
+
+With `--method both`, symbols where **both** buckets pass the gate enter a **horse-race**; the bucket with higher walk-forward PF is written to `"validated"` with `"method": "visibility_geometric"` or `"method": "ema"`. Live `pipeline.py` dispatches on that field.
+
+```powershell
+# Validate both buckets (slow — visibility is O(window²) per bar in full adjacency mode):
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --method both
+
+# Visibility bucket only (uses trailing 5yr by default):
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --method visibility_geometric --symbol EURUSD --no-write
+```
+
+**Honest scope note:** Gregnanin et al. evaluate **forecast accuracy** with GNNs; we evaluate **tradable P&amp;L after costs** on 15m bars with a simplified degree→regime rule. Treat VGRT as a geometry-inspired *trading* hypothesis validated by MCPT, not a reproduction of the Time-Geometric forecaster.
+
+---
+
+## 4c. Bucket C — Custom strategies (future / plug-in)
+
+**Purpose:** Let anyone test a **strategy idea** on the same development pipeline (2022–2026 M15 history, optimiser, 4-stage MCPT, finals guards) without forking the live loop.
+
+**Examples (not all implemented today):**
+
+| Idea | Optimiser might search | Live expert |
+|------|------------------------|-------------|
+| Donchian breakout | Channel lookback, SMA regime filter | `DonchianExpert` (CLI: `--method donchian` when module present) |
+| Pattern / rule you define | Thresholds, windows, filters | Your `CustomExpert` |
+| Neural network | Train offline on 2022–2026; validate frozen weights on walk-forward P&amp;L | `NNExpert` loading checkpoint from `validated` |
+
+**Contract for Bucket C:**
+
+1. **Backtest module** — `src/quanthack/backtest/<id>_mcpt.py`: grid/opt → `strategy_returns` → same 4 MCPT stages as A/B.
+2. **Live agent** — `src/quanthack/agents/<id>_expert.py`: identical rule to backtest (no train-at-runtime).
+3. **Manifest** — `"validated"[SYMBOL] = { "method": "<id>", ...params }`.
+4. **Pipeline** — branch in `run_cycle_for_symbol` on `method == "<id>"`.
+
+Bucket C models still **must pass the validated-only gate**; the gate only checks membership in `"validated"`, not which bucket won.
 
 ---
 
@@ -261,7 +414,8 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/smoke_test.py
 .\.venv\Scripts\python.exe scripts/import_histdata.py --input-dir "C:\path\to\histdata_csvs"
 
 # 1b. Validate strategies against that history (writes survivors to params.json)
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+# Defaults: 3yr EMA / 5yr VG history; 1yr walk-forward train, 3mo OOS step
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 
 # 2. Dry-run live (no real orders)
 .\.venv\Scripts\python.exe scripts/run_live.py --demo
@@ -319,10 +473,13 @@ quant-hack-mp/
 │   └── test_mt5_connection.py
 └── src/quanthack/
     ├── agents/
-    │   ├── stable_expert.py   # EMAExpert — the one validated rule
+    │   ├── stable_expert.py   # EMAExpert — Bucket A
+    │   ├── visibility_expert.py # VisibilityExpert — VG-Regime Trader (Bucket B)
     │   └── fallback.py        # Circuit-breaker fallback (EURCHF SMA)
     ├── backtest/
-    │   └── mcpt.py            # 4-stage Monte Carlo Permutation Test engine
+    │   ├── mcpt.py            # 4-stage MCPT + EMA walk-forward
+    │   ├── visibility_mcpt.py # 4-stage MCPT + VG-Regime grid
+    │   ├── visibility_graph.py # HVG adjacency + regime labels (Lacasa 2008)
     ├── data/
     │   ├── features.py        # rolling_vol, ATR, trend_slope, EMA
     │   └── loader.py          # Parquet → 15-min OHLCV bars
@@ -362,21 +519,17 @@ unrecoverable. The finals build layers four things on top of the EMA + MCPT core
 
 ```powershell
 # Finals validation (deep history, all guards on by default):
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0 --train 2000 --step 250
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 # Legacy 4-stage gate only (no CPCV/DSR/PBO/FDR):
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --no-finals-gate
 ```
 
-**Data:** validate on the **deep multi-year history** in `data/history/*.parquet`
-(FX 2021→2026, crypto 2022→2026; ~130k M15 bars/symbol). CPCV needs many bars to
-produce many backtest paths, so the 1-month competition zip
-(`pricer-output-…zip`, ≈2,880 bars) is far too small to validate on — use it only
-as a final recent-regime sanity check, not as the gate's training set.
+**Data:** validate on **deep history** in `data/history/*.parquet`. Import **≥ 5 years** for VG (`import_crypto_ccxt.py --years 5`, HistData 2021→2026). EMA-only can use **3 years**. CPCV needs many bars — the 1-month competition zip (`pricer-output-…zip`, ≈2,880 bars) is too small for the gate; use it only as a recent sanity check.
 
 ## 12. Honest Caveats
 
 - **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
-- **Validation needs enough history.** The walk-forward needs `train + 2 × step` bars (default 2,500). If MT5 only returns a few hundred bars for a symbol, lower `--train`/`--step` or download more history first (see below).
-- **15-min bars were not validated in any source paper.** The EMA rule and permutation methodology are adapted to this timeframe, not confirmed by literature.
-- **No LLM in the trading loop.** Orders come only from the validated EMA rule. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live briefings). They do not pick symbols, λ, or lot size.
+- **Validation needs enough history.** Walk-forward needs `train + 2 × step` bars inside the trimmed history window. Defaults: EMA on **3yr**, VG on **5yr** trailing M15 (`--ema-history-years` / `--vg-history-years`). If a symbol fails with `insufficient_data`, import more parquet or lower `--train`/`--step` (see §3).
+- **15-min bars were not validated in the source Time-Geometric paper** (Gregnanin et al., 2026 used their own horizons). The EMA and VG-Regime rules are adapted to M15 and gated by MCPT profitability, not forecast R².
+- **No LLM in the trading loop.** Orders come only from validated EMA or VG-Regime params in `params.json`. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live briefings). They do not pick symbols, λ, window, or lot size.
 - **Re-run validation as history grows.** A symbol that fails on two weeks of data may pass on six months. Re-run `run_validation.py` regularly.

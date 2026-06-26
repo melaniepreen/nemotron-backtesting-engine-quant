@@ -1,7 +1,9 @@
-"""Visibility-Geometric live expert — Bucket B.
+"""Visibility-Geometric live expert — VG-Regime Trader (Bucket B).
 
-Uses the same rule validated offline: visibility graph on the trailing window
-→ structured seas (trend-follow) vs choppy seas (mean-revert). No GNN at runtime.
+Uses the Lacasa (2008) horizontal visibility graph on a trailing window; regime
+logic adapted from the geometry motivation in Gregnanin et al. (2026) Time-Geometric
+model (arXiv:2605.21192). Validated offline via visibility_mcpt.py — same rule at
+runtime, no GNN.
 """
 
 from __future__ import annotations

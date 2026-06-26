@@ -1,9 +1,10 @@
 """Trading pipeline — one cycle per symbol.
 
-Deliberately simple: trade ONE validated EMA rule per symbol, size it with a
-fixed fraction of equity, and submit. No regime classifier, no second expert,
-no Kelly. A symbol is only traded if it survived the 4-stage MCPT validation
-(scripts/run_validation.py -> config/params.json 'validated').
+Trade one validated rule per symbol (EMA or visibility-geometric — whichever
+won offline validation / horse-race), size with a fixed fraction of equity,
+and submit. No regime classifier at runtime, no Kelly. A symbol is only traded
+if it survived the MCPT gate (scripts/run_validation.py -> params.json
+'validated', keyed by ``method``).
 """
 
 from __future__ import annotations
