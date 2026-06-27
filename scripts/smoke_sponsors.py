@@ -264,8 +264,9 @@ def test_nemotron():
 
     if not llm_available():
         raise AssertionError(
-            "No report LLM configured. Set DOUBLEWORD_API_KEY (or PYDANTIC_AI_GATEWAY_API_KEY) "
-            "with REPORT_MODEL=doubleword:<model>, or NEMOTRON_API_KEY for direct NVIDIA."
+            "No report LLM configured. Set DOUBLEWORD_API_KEY, NEMOTRON_API_KEY, "
+            "or PYDANTIC_AI_GATEWAY_API_KEY / LOGFIRE_TOKEN (pylf_...) with "
+            "REPORT_MODEL=doubleword:nvidia/nemotron-3-ultra-550b-a55b."
         )
 
     try:
@@ -320,6 +321,13 @@ def test_nemotron():
 
 
 def test_northflank():
+    from quanthack.ops.northflank_cli import (
+        fetch_job_logs,
+        job_id,
+        northflank_available,
+        project_id,
+    )
+
     token = _northflank_token()
     platform_env = any(
         os.environ.get(k)
@@ -327,43 +335,58 @@ def test_northflank():
             "NF_PLATFORM",
             "NF_PROJECT_ID",
             "NF_SERVICE_ID",
-            "NORTHFLANK_PROJECT_ID",
-            "NORTHFLANK_SERVICE_ID",
         )
     )
+    has_job_config = bool(os.environ.get("NORTHFLANK_PROJECT_ID"))
 
     if platform_env:
-        print(f"  {PASS} Running on Northflank platform (NF_* env detected)")
-        for k in sorted(os.environ):
-            if k.startswith(("NF_", "NORTHFLANK_")) and "TOKEN" not in k and "SECRET" not in k:
-                print(f"    {k}={os.environ[k][:40]}{'…' if len(os.environ[k]) > 40 else ''}")
+        print(f"  {PASS} Running on Northflank platform (NF_* runtime env detected)")
         return
 
-    if not token:
+    connected = False
+    if northflank_available():
+        sample = fetch_job_logs(job_id("merge"), lines=3, timeout_seconds=15.0)
+        if sample:
+            print(f"  Northflank CLI OK — sample logs from {job_id('merge')} in {project_id()}")
+            print(f"    …{sample.splitlines()[-1][:80]}")
+            connected = True
+        else:
+            print("  Northflank CLI found but no logs returned — run: northflank login")
+
+    if not connected and token:
+        url = os.environ.get("NF_API_HOST", "https://api.northflank.com").rstrip("/") + "/v1/projects?limit=1"
+        req = urllib.request.Request(
+            url,
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+            method="GET",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                body = resp.read().decode("utf-8", errors="replace")
+                status = resp.status
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")[:200]
+            raise AssertionError(f"Northflank API HTTP {exc.code}: {detail}") from exc
+
+        assert status == 200, f"unexpected HTTP {status}"
+        payload = json.loads(body)
+        projects = payload.get("data", payload).get("projects", payload.get("projects", []))
+        n = len(projects) if isinstance(projects, list) else "?"
+        print(f"  Northflank API auth OK — projects visible: {n}")
+        connected = True
+
+    if connected:
+        return
+
+    if has_job_config:
         raise AssertionError(
-            "Northflank not detected locally. Set NORTHFLANK_API_TOKEN (or NF_API_TOKEN) "
-            "to verify API auth, or deploy on Northflank where NF_* env vars are injected."
+            "Northflank job names are configured but not connected. "
+            "Run `northflank login` (CLI) or set NORTHFLANK_API_TOKEN for API log fetch."
         )
 
-    url = os.environ.get("NF_API_HOST", "https://api.northflank.com").rstrip("/") + "/v1/projects?limit=1"
-    req = urllib.request.Request(
-        url,
-        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
-        method="GET",
+    raise AssertionError(
+        "Set NORTHFLANK_PROJECT_ID + run `northflank login`, or set NORTHFLANK_API_TOKEN."
     )
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            body = resp.read().decode("utf-8", errors="replace")
-            status = resp.status
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:200]
-        raise AssertionError(f"Northflank API HTTP {exc.code}: {detail}") from exc
-
-    assert status == 200, f"unexpected HTTP {status}"
-    payload = json.loads(body)
-    projects = payload.get("data", payload).get("projects", payload.get("projects", []))
-    n = len(projects) if isinstance(projects, list) else "?"
-    print(f"  Northflank API auth OK — projects visible: {n}")
 
 
 SECTIONS = {

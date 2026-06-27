@@ -19,6 +19,11 @@ from typing import Any
 
 from quanthack.config import Settings, configure_logfire
 from quanthack.feedback.llm_routing import build_report_agent, llm_available, llm_route_label, report_model
+from quanthack.feedback.report_pdf import (
+    format_claude_summary,
+    format_northflank_logs,
+    format_strategy_report,
+)
 from quanthack.feedback.report_schemas import (
     DailyReportKPIs,
     DailyRoundReport,
@@ -207,6 +212,14 @@ def build_daily_report_kpis(
     if validation_path:
         validation_report = json.loads(validation_path.read_text(encoding="utf-8"))
 
+    northflank_logs: dict[str, str] = {}
+    try:
+        from quanthack.ops.northflank_cli import collect_validation_logs
+
+        northflank_logs = collect_validation_logs(lines_per_job=20)
+    except Exception as exc:
+        logger.debug("Northflank logs unavailable for daily report: %s", exc)
+
     report_date = date.today()
     return DailyReportKPIs(
         report_date=report_date.isoformat(),
@@ -228,6 +241,7 @@ def build_daily_report_kpis(
             "symbols_tested": len((validation_report or {}).get("symbols", {})),
             "symbols_cleared": len((validation_report or {}).get("validated", {})),
         },
+        northflank_logs=northflank_logs,
     )
 
 
@@ -244,6 +258,7 @@ _DAILY_INSTRUCTIONS = (
     "to improve competition score (return rank + drawdown + 15m Sharpe + risk discipline).\n"
     "  • validation_strategy: explain MCPT/CPCV/FDR gate and which buckets cleared.\n"
     "  • log_insights: what today's logs + last_round_summary risk_flags imply.\n"
+    "  • northflank_logs in KPIs (when present): cite validation job tail lines in log_insights.\n"
     "  • validated_bucket_performance: EMA vs Visibility-Geometric survivors vs live/historical edge.\n"
     "  • next_day_actions: 3-6 concrete, rule-compliant actions.\n"
     "  • crypto_events_watchlist: 3-6 macro/crypto events for next_calendar_date.\n"
@@ -296,6 +311,14 @@ def _fallback_daily_report(kpis: DailyReportKPIs) -> DailyRoundReport:
     log_insights = "; ".join(observations) if observations else "No round observations recorded."
     if risk_flags:
         log_insights += " Risk flags: " + "; ".join(risk_flags)
+    if kpis.northflank_logs:
+        nf_note = "; ".join(
+            f"{job}: {lines.splitlines()[-1][:120]}"
+            for job, lines in list(kpis.northflank_logs.items())[:4]
+            if lines.strip()
+        )
+        if nf_note:
+            log_insights += f" Northflank tails: {nf_note}"
 
     live_pnl = {s.symbol: s.net_pnl for s in hist.per_symbol}
     perf_lines = []
@@ -424,7 +447,7 @@ def _pdf_lines(pdf: Any, lines: list[str], *, leading: float = 5) -> None:
         pdf.multi_cell(0, leading, line)
 
 
-def _write_pdf(report: DailyRoundReport, path: Path) -> Path:
+def _write_pdf(report: DailyRoundReport, kpis: DailyReportKPIs, path: Path) -> Path:
     title = f"QuantHack Daily Report - {report.report_date}"
 
     try:
@@ -445,9 +468,12 @@ def _write_pdf(report: DailyRoundReport, path: Path) -> Path:
 
     sections: list[tuple[str, str | list[str]]] = [
         ("Executive Summary", _ascii_safe(report.executive_summary)),
+        ("Claude Round Summary", _ascii_safe(format_claude_summary(kpis.last_round_summary))),
+        ("Nemotron Strategy Diagnosis", _ascii_safe(format_strategy_report(kpis.last_round_report))),
         ("Validation Strategy", _ascii_safe(report.validation_strategy)),
         ("Historical Trade Roundup", _ascii_safe(report.historical_trade_roundup)),
         ("What the Logs Were Telling Me", _ascii_safe(report.log_insights)),
+        ("Northflank Validation Logs", _ascii_safe(format_northflank_logs(kpis.northflank_logs))),
         ("Validated Bucket Performance", _ascii_safe(report.validated_bucket_performance)),
         (f"Trader Reflections ({report.trader_name})", [_ascii_safe(r) for r in report.trader_reflections]),
         ("Next Day Actions", [_ascii_safe(a) for a in report.next_day_actions]),
@@ -524,7 +550,7 @@ def write_daily_report(
     payload = json.loads(report.model_dump_json())
     json_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 
-    final_path = _write_pdf(report, pdf_path)
+    final_path = _write_pdf(report, kpis, pdf_path)
     if not final_path.exists():
         md_alt = pdf_path.with_suffix(".md")
         final_path = md_alt if md_alt.exists() else pdf_path

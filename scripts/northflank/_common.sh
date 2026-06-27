@@ -10,38 +10,66 @@ export PYTHONPATH="${PYTHONPATH:-}:src"
 
 mkdir -p "$ROOT/data"
 
-# CNB runs from /workspace; Northflank volumes often mount at /app/data/...
-_wire_volume() {
-  local sub="$1"   # history | backtests
-  local repo_path="$ROOT/data/$sub"
-  local count=0
+# Northflank mounts quanthack-data at /app/data/history (not /app/data).
+# Shard JSON must live on that same volume or merge cannot see them.
+HISTORY_VOL=""
+for mount in "/app/data/history" "/workspace/data/history"; do
+  if [ -d "$mount" ]; then
+    HISTORY_VOL="$mount"
+    break
+  fi
+done
 
-  if compgen -G "${repo_path}/*" > /dev/null 2>&1; then
+_wire_history() {
+  local repo_path="$ROOT/data/history"
+  if [ -n "$HISTORY_VOL" ]; then
+    ln -sfn "$HISTORY_VOL" "$repo_path"
+    echo "==> Linked $repo_path -> $HISTORY_VOL"
+    export QUANTHACK_HISTORY_DIR="$repo_path"
+    local n
+    n="$(ls "${repo_path}"/*_m15.parquet 2>/dev/null | wc -l | tr -d ' ')"
+    echo "==> History: ${n} parquet file(s) in $repo_path"
     return 0
   fi
-
-  for mount in "/app/data/$sub" "/workspace/data/$sub"; do
-    if [ -d "$mount" ] && compgen -G "${mount}/*" > /dev/null 2>&1; then
-      ln -sfn "$mount" "$repo_path"
-      echo "==> Linked $repo_path -> $mount"
-      count=1
-      break
-    fi
-  done
-
-  if [ "$sub" = "history" ] && compgen -G "${repo_path}/*_m15.parquet" > /dev/null 2>&1; then
+  if compgen -G "${repo_path}/*_m15.parquet" > /dev/null 2>&1; then
     export QUANTHACK_HISTORY_DIR="$repo_path"
     echo "==> History: $(ls "${repo_path}"/*_m15.parquet 2>/dev/null | wc -l | tr -d ' ') parquet file(s) in $repo_path"
-  elif [ "$sub" = "history" ] && [ "$count" -eq 0 ]; then
-    echo "WARNING: No *_m15.parquet found. Mount volume at /app/data/history, run upload-help job, upload parquet." >&2
+    return 0
   fi
+  echo "WARNING: No *_m15.parquet found. Mount volume at /app/data/history, run upload-help, upload parquet." >&2
 }
 
-_wire_volume history
-_wire_volume backtests
+_wire_history
 
-SHARD_DIR="${VALIDATION_SHARD_DIR:-data/backtests/shards}"
+if [ -n "${VALIDATION_SHARD_DIR:-}" ]; then
+  SHARD_DIR="$VALIDATION_SHARD_DIR"
+else
+  if [ -n "$HISTORY_VOL" ]; then
+    # Persistent shard output — sibling folder on the history volume.
+    SHARD_DIR="${HISTORY_VOL}/shards"
+  else
+    SHARD_DIR="$ROOT/data/backtests/shards"
+  fi
+fi
 mkdir -p "$SHARD_DIR"
+echo "==> Shard dir: $SHARD_DIR"
+
+# Keep repo-relative path for logs / local dev compatibility.
+mkdir -p "$ROOT/data/backtests"
+if [ "$SHARD_DIR" != "$ROOT/data/backtests/shards" ]; then
+  ln -sfn "$SHARD_DIR" "$ROOT/data/backtests/shards"
+fi
+
+# validate-merge writes params.json to the persistent volume when mounted.
+PARAMS_FILE="${VALIDATION_PARAMS_FILE:-$ROOT/config/params.json}"
+for mount in "/app/config" "/workspace/config"; do
+  if [ -d "$mount" ]; then
+    PARAMS_FILE="$mount/params.json"
+    mkdir -p "$mount"
+    echo "==> params.json target: $PARAMS_FILE"
+    break
+  fi
+done
 
 # CNB/Heroku buildpack images often have no python on PATH unless the launcher runs.
 run_py() {

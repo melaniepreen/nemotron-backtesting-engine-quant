@@ -4,4 +4,5 @@ source "$(dirname "$0")/_common.sh"
 
 run_py scripts/merge_validation_shards.py \
   --shard-dir "$SHARD_DIR" \
+  --params "$PARAMS_FILE" \
   "$@"

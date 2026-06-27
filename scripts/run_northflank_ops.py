@@ -48,6 +48,7 @@ def main() -> None:
     parser.add_argument("--no-download", action="store_true", help="Do not download params.json")
     parser.add_argument("--upload-only", action="store_true", help="Start upload-help and upload parquet")
     parser.add_argument("--download-only", action="store_true", help="Download params.json only")
+    parser.add_argument("--sequential", action="store_true", help="Run shard jobs one-at-a-time (default: parallel)")
     parser.add_argument("--shard", choices=("ema_forex", "ema_crypto", "vg_forex", "vg_crypto", "merge"))
     args = parser.parse_args()
 
@@ -82,6 +83,7 @@ def main() -> None:
         on_line=on_line,
         skip_upload=args.skip_upload,
         download=not args.no_download,
+        sequential_shards=args.sequential,
     )
     sys.exit(code)
 

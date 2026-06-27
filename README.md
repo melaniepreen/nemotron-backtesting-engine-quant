@@ -196,10 +196,9 @@ Shard jobs use `--no-write` (JSON only). Only **merge** updates `params.json`. S
 
 ### One-time setup
 
-1. **Volume** `quanthack-data` (8 GB+). Mount on every job:
-   - `/app/data/history` — parquet input (read-only OK)
-   - `/app/data/backtests` — shard JSON output
-   - **`validate-merge` only:** `/app/config` — writes `params.json`
+1. **Volume** `quanthack-data` (8 GB+). Mount on every validation job at **`/app/data/history`** (parquet + shard JSON). **`validate-merge` only:** also mount **`/app/config`** for `params.json`.
+   - Parquet: `/app/data/history/*_m15.parquet`
+   - Shard JSON: `/app/data/history/shards/shard_*.json` (auto-set by `scripts/northflank/_common.sh`)
 
 2. **Git repo** on Northflank: `melaniepreen/final_quant_hack`, branch `main`.
 

@@ -588,38 +588,31 @@
     "generated_at": "2026-06-25T21:16:37.962012Z"
   },
   "last_daily_report": {
-    "report_date": "2026-06-26",
-    "executive_summary": "Round 4 produced zero realised P&L and a single dry-run BARUSD sell (0.16 lots) that remains open. Historically we have 6 trades across 4 symbols with 0% win-rate and flat cumulative P&L \u2014 the strategy has not yet turned a profit in live finals. The validation gate cleared 0 of 1 symbols tested (only BARUSD was validated), meaning our EMA pipeline has not yet passed MCPT/CPCV/FDR hurdles for any pair. Edge stats show BTCUSD stable regime at 54.6% shrunk win-prob (2/0) but all other majors sit at 47.6% (0/1). Risk flags: insufficient activity to assess performance and an open EURGBP position from Round 3 with unknown outcome. Effective leverage is currently near zero; we are well within the 30\u00d7 cap but also not deploying capital.",
-    "validation_strategy": "Validation follows the competition-mandated MCPT \u2192 CPCV \u2192 FDR pipeline. Each symbol/regime bucket is backtested with Monte Carlo Permutation Tests (10 000 permutations) to establish a null distribution of Sharpe; only buckets exceeding the 95th percentile advance to Combinatorial Purged Cross-Validation (8 folds, 2 embargo bars) where the median out-of-fold Sharpe must remain positive. Finally, Benjamini-Hochberg FDR control at q = 0.10 is applied across all tested buckets. Today's validation run tested 1 symbol (BARUSD) and cleared 0 \u2014 the EMA \u03bb=0.35/k=5 bucket did not survive the FDR gate. No Visibility-Geometric buckets were tested this round.",
-    "historical_trade_roundup": "Across 6 historical trades (rounds 1-4) we have 0 wins, 0 losses (all open or dry-run), and 0.00 net P&L. Per-symbol breakdown: BARUSD 1 trade (0 W/0 L), BTCUSD 2 trades (0 W/0 L), EURCHF 1 trade (0 W/0 L), EURGBP 2 trades (0 W/0 L). No symbol has a closed winning trade. The EURGBP position from Round 3 (0.4 lots, 10 pip SL / 20 pip TP) remains the only live exposure; its outcome will determine first realised P&L. Trade frequency is far below the cadence needed to populate 15-min Sharpe meaningfully.",
-    "log_insights": "Logs show 7 files read but only 1 order accepted today (BARUSD sell dry-run). The risk flags from Round 3 summary persist: 'Insufficient trading activity to assess performance' and 'Open position outcome unknown'. No margin/leverage anomalies detected \u2014 effective leverage ~0\u00d7. The EMA model selector picked BARUSD \u03bb=0.35/k=5 (stable regime) but the validation gate rejected it. No regime-switching or volatility-targeting signals fired. The 15-min equity curve is flat \u2192 Sharpe 0.000, max DD 0.00%.",
-    "validated_bucket_performance": "EMA buckets: 14 symbols configured, only BARUSD (\u03bb=0.35, k=5) reached validation this round and it failed FDR. Historical edge stats (stable regime only) show BTCUSD as sole positive expectancy (54.6% shrunk win-prob, 2/0), all other majors at 47.6% (0/1). Visibility-Geometric buckets: none configured or tested yet. Live vs historical edge gap: BTCUSD's 2/0 in backtest has not translated to live fills (2 BTCUSD trades historically, both open/dry-run). Recommendation: expand validation coverage to majors (EURUSDCHF, GBP crosses) before allocating risk.",
+    "report_date": "2026-06-27",
+    "executive_summary": "Round 1 closed with today's net P&L $0.00 across 1 order(s). All-time: 0 trades, net $0.00, win rate 0.0%. Validation gate cleared 0 symbol(s).",
+    "validation_strategy": "Offline MCPT validation (in-sample permute, walk-forward MCPT, CPCV P(positive), PBO, DSR, Benjamini-Hochberg FDR). Live orders use only FDR/CPCV survivors; EMA vs Visibility-Geometric horse-race picks the bucket per symbol.",
+    "historical_trade_roundup": "Read 0 log file(s). Cumulative 0 trades, net $0.00, win rate 0.0%. No closed trades in history.",
+    "log_insights": "Single EURGBP buy position opened, not yet closed; Position sizing: 0.4 lots with 10 pip SL, 20 pip TP (1:2 R/R); Stable regime identified, EMA model applied; No realized P&L yet - position still active Risk flags: Insufficient trading activity to assess performance; Open position outcome unknown - awaiting next round data",
+    "validated_bucket_performance": "Validated bucket vs historical P&L: EURUSD (ema): historical net $0.00, GBPUSD (ema): historical net $0.00, USDJPY (ema): historical net $0.00, USDCHF (ema): historical net $0.00, AUDUSD (ema): historical net $0.00, USDCAD (ema): historical net $0.00, EURCHF (ema): historical net $0.00, EURGBP (ema): historical net $0.00, XAUUSD (ema): historical net $0.00, XAGUSD (ema): historical net $0.00, BTCUSD (ema): historical net $0.00, ETHUSD (ema): historical net $0.00, SOLUSD (ema): historical net $0.00, XRPUSD (ema): historical net $0.00, BARUSD (ema): historical net $0.00",
     "trader_name": "Morgan Chen",
     "trader_reflections": [
-      "I'm trading like a tourist \u2014 6 rounds, 6 trades, zero closed P&L. That's not a strategy, that's hesitation.",
-      "Position sizing is non-existent: 0.16 lots on BARUSD and 0.4 on EURGBP when the rulebook allows 3\u00d7 effective leverage. I'm leaving 97% of buying power on the table while the competition compounds.",
-      "Symbol selection is reactive. I let the EMA picker hand me BARUSD (highest \u03bb, noisiest crypto) instead of forcing validation on EURUSD/GBPUSD where we have 10k+ training bars and stable expert regimes.",
-      "The open EURGBP trade from Round 3 is a mental anchor \u2014 I need to either manage it mechanically (trail stop, time-stop) or flatten before Asia open tomorrow. Hope is not a risk model.",
-      "Validation gate is the bottleneck. Zero symbols cleared means I'm flying blind. Tomorrow I submit a batch validation job for the top 6 major pairs (EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, USDCAD) at their stable-expert \u03bb=0.2/k=10 \u2014 get FDR clearance before next session."
+      "Morgan Chen: With 0 trades logged, I need to respect the validated gate \u2014 no impulse adds on symbols that failed CPCV.",
+      "Morgan Chen: Historical win rate 0.0% \u2014 tomorrow I cut size on repeat losers and keep crypto <= 15% risk share.",
+      "Morgan Chen: Competition score weights smooth 15m equity; I'll avoid stacking correlated FX during macro windows."
     ],
     "next_day_actions": [
-      "Submit batch MCPT/CPCV/FDR validation for 6 major FX pairs (EURUSD, GBPUSD, USDJPY, USDCHF, AUDUSD, USDCAD) using stable-expert EMA \u03bb=0.2/k=10; require \u22653 symbols clear FDR q=0.10 before any live size.",
-      "Flatten or time-stop the EURGBP position at 08:00 UTC tomorrow \u2014 if not at breakeven or better, close and log lessons. No overnight carry without validated edge.",
-      "Deploy 0.5% equity risk per trade (\u22480.06 lots at current equity) on first 3 validated symbols, targeting 1:2 R/R, max 2 concurrent positions. This brings effective leverage to ~1.5\u00d7 \u2014 safe, measurable, compounds.",
-      "Activate 15-min equity vol-targeter: scale position size inversely to rolling 15-min equity volatility (target \u03c3 = 0.15% per 15m). This directly attacks the Sharpe denominator.",
-      "Cap crypto (BTCUSD, ETHUSD, SOLUSD, XRPUSD, BARUSD) to 15% of gross risk until \u22651 crypto bucket clears FDR. Current BARUSD \u03bb=0.35 failed \u2014 do not re-trade until validated.",
-      "Log every decision (entry, exit, skip, size) with regime tag and validation status. Build the audit trail the competition scores on."
+      "Hold effective leverage near 3x (hard cap 5x)",
+      "Keep the 15-min equity vol-targeter engaged",
+      "Cap crypto risk share <= 15%"
     ],
     "crypto_events_watchlist": [
-      "FOMC minutes release (Wednesday 2026-06-26 18:00 UTC) \u2014 USD volatility spillover to BTC/ETH correlation.",
-      "Ethereum Shanghai upgrade withdrawal wave residual flows \u2014 monitor ETHUSD 15-min vol for regime shift.",
-      "US Core PCE Price Index (Friday 2026-06-27 12:30 UTC) \u2014 key inflation print driving Fed rate path and crypto risk appetite.",
-      "Bitcoin options expiry (Deribit, 27 Jun 08:00 UTC) \u2014 $1.2B notional, max pain at $67k; watch for pin risk 06:00-10:00 UTC.",
-      "Stablecoin regulation markup (US Senate Banking Committee hearing 27 Jun 14:00 UTC) \u2014 headline risk for USDT/USDC pegs and DeFi yields.",
-      "Solana network upgrade v1.18 activation (epoch boundary ~27 Jun 12:00 UTC) \u2014 potential SOLUSD liquidity fragmentation."
+      "Training window 2026-05-11 to 2026-06-10 may include NFP/CB events; validate thresholds live during Round 1. Metals and crypto use estimated vol thresholds \u2014 Claude will retune after Round 1 trades.",
+      "Monitor BTC/ETH overnight funding and weekend gap risk.",
+      "Watch US macro calendar (CPI, NFP, FOMC) for USD-correlated crypto moves.",
+      "Stand down crypto if rolling 15m vol exceeds storm_vol threshold."
     ],
-    "confidence": 0.45,
-    "model_used": "doubleword:nvidia/nemotron-3-ultra-550b-a55b",
-    "generated_at": "2026-06-26T23:59:59Z"
+    "confidence": 0.4,
+    "model_used": "local_fallback",
+    "generated_at": "2026-06-27T11:49:29.146058Z"
   }
 }

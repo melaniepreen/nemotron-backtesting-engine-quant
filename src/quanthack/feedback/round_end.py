@@ -181,15 +181,38 @@ def run_round_end_feedback(
 
     # Offline typed report (Nemotron via Pydantic AI, or local fallback). Never
     # required for trading — purely an auditable post-round diagnosis.
+    strategy_payload: dict[str, Any] = {}
     try:
         from quanthack.feedback.strategy_report import write_report
 
         kpis = _build_round_kpis(trades, summary, settings, equity_returns_15m, phase, hours_remaining)
-        write_report(kpis, path=path)
+        strategy_payload = write_report(kpis, path=path)
     except Exception as exc:
         logger.warning("Strategy report skipped: %s", exc)
 
-    # One-day Claude PDF on Desktop (Ctrl+C / round rollover).
+    northflank_logs: dict[str, str] = {}
+    try:
+        from quanthack.ops.northflank_cli import collect_validation_logs
+
+        northflank_logs = collect_validation_logs(lines_per_job=25)
+    except Exception as exc:
+        logger.warning("Northflank log collection skipped: %s", exc)
+
+    # Combined Claude + Nemotron + Northflank PDF on Desktop.
+    try:
+        from quanthack.feedback.report_pdf import write_round_end_desktop_pdf
+
+        _, pdf_path = write_round_end_desktop_pdf(
+            round_num=round_num,
+            claude_summary=summary,
+            strategy_report=strategy_payload,
+            northflank_logs=northflank_logs,
+        )
+        logger.info("Round-end desktop PDF: %s", pdf_path)
+    except Exception as exc:
+        logger.warning("Round-end desktop PDF skipped: %s", exc)
+
+    # One-day Nemotron daily PDF on Desktop (Ctrl+C / round rollover).
     try:
         from quanthack.feedback.daily_report import write_daily_report
 

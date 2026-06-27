@@ -76,6 +76,12 @@ def main() -> None:
         print("Missing shard(s) — run all four validation jobs first:", file=sys.stderr)
         for p in missing:
             print(f"  {p}", file=sys.stderr)
+        if args.shard_dir.is_dir():
+            found = sorted(args.shard_dir.glob("shard_*.json"))
+            if found:
+                print(f"  (found in {args.shard_dir}: {[f.name for f in found]})", file=sys.stderr)
+            else:
+                print(f"  (no shard_*.json in {args.shard_dir})", file=sys.stderr)
         sys.exit(1)
 
     reports: list[dict] = []

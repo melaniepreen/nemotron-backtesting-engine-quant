@@ -1,8 +1,9 @@
-"""Tkinter popup console — Nemotron chat + Y/N task automation."""
+"""Tkinter ops console — Nemotron chat + Y/N task automation."""
 
 from __future__ import annotations
 
 import queue
+import sys
 import threading
 import tkinter as tk
 from collections.abc import Callable
@@ -22,13 +23,20 @@ from quanthack.ops.tasks import (
 
 
 class OpsConsoleApp(tk.Tk):
-    """Popup ops console — opens on every launch of scripts/run_ops_agent.py."""
+    """Ops console for scripts/run_ops_agent.py."""
+
+    _BTN_FONT = ("Helvetica", 12) if sys.platform == "darwin" else ("Segoe UI", 10)
+    _BTN_OPTS = {"padx": 10, "pady": 4, "font": _BTN_FONT}
 
     def __init__(self) -> None:
         super().__init__()
         self.title("QuantHack — Nemotron Ops Console")
         self.geometry("920x680")
         self.minsize(720, 520)
+
+        if sys.platform == "darwin":
+            style = ttk.Style(self)
+            style.theme_use("clam")
 
         self._copilot = OpsCopilot()
         self._work_q: queue.Queue[tuple[str, Callable[[], int] | None]] = queue.Queue()
@@ -38,37 +46,41 @@ class OpsConsoleApp(tk.Tk):
         self.after(100, self._on_startup)
         self.after(200, self._poll_work)
 
+    def _action_button(self, parent: tk.Misc, text: str, command: Callable[[], None]) -> tk.Button:
+        """Native button — ttk.Button is often invisible on macOS."""
+        return tk.Button(parent, text=text, command=command, **self._BTN_OPTS)
+
     def _build_layout(self) -> None:
         header = ttk.Label(
             self,
             text="Nemotron 3 Ultra Ops Console",
-            font=("Segoe UI", 14, "bold"),
+            font=("Helvetica", 16, "bold") if sys.platform == "darwin" else ("Segoe UI", 14, "bold"),
         )
         header.pack(pady=(10, 4))
 
         sub = ttk.Label(self, text=f"Model: {self._copilot.model_label}")
         sub.pack()
 
-        btn_row = ttk.Frame(self)
-        btn_row.pack(fill=tk.X, padx=10, pady=8)
-        ttk.Button(btn_row, text="1. Run validation", command=self._prompt_validation).pack(
+        actions = ttk.LabelFrame(self, text="Actions")
+        actions.pack(fill=tk.X, padx=10, pady=8)
+
+        row1 = tk.Frame(actions)
+        row1.pack(fill=tk.X, padx=6, pady=(6, 3))
+        self._action_button(row1, "1. Run validation", self._prompt_validation).pack(
             side=tk.LEFT, padx=4,
         )
         nf_label = "1b. Northflank" if northflank_available() else "1b. Northflank (no CLI)"
-        ttk.Button(btn_row, text=nf_label, command=self._prompt_northflank).pack(
+        self._action_button(row1, nf_label, self._prompt_northflank).pack(side=tk.LEFT, padx=4)
+        self._action_button(row1, "DL params.json", self._prompt_download_params).pack(
             side=tk.LEFT, padx=4,
         )
-        ttk.Button(btn_row, text="DL params.json", command=self._prompt_download_params).pack(
-            side=tk.LEFT, padx=4,
-        )
-        ttk.Button(btn_row, text="2. Run live", command=self._prompt_live).pack(side=tk.LEFT, padx=4)
-        ttk.Button(btn_row, text="3. Close positions", command=self._prompt_close).pack(
-            side=tk.LEFT, padx=4,
-        )
-        ttk.Button(btn_row, text="4. Daily report", command=self._prompt_daily).pack(
-            side=tk.LEFT, padx=4,
-        )
-        ttk.Button(btn_row, text="Workflow (all prompts)", command=self._run_startup_workflow).pack(
+
+        row2 = tk.Frame(actions)
+        row2.pack(fill=tk.X, padx=6, pady=(3, 6))
+        self._action_button(row2, "2. Run live", self._prompt_live).pack(side=tk.LEFT, padx=4)
+        self._action_button(row2, "3. Close positions", self._prompt_close).pack(side=tk.LEFT, padx=4)
+        self._action_button(row2, "4. Daily report", self._prompt_daily).pack(side=tk.LEFT, padx=4)
+        self._action_button(row2, "Workflow (all prompts)", self._run_startup_workflow).pack(
             side=tk.LEFT, padx=12,
         )
 
@@ -89,7 +101,7 @@ class OpsConsoleApp(tk.Tk):
         self._entry = ttk.Entry(entry_row)
         self._entry.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 6))
         self._entry.bind("<Return>", self._on_chat_send)
-        ttk.Button(entry_row, text="Send", command=self._on_chat_send).pack(side=tk.RIGHT)
+        self._action_button(entry_row, "Send", self._on_chat_send).pack(side=tk.RIGHT)
 
         self._log = scrolledtext.ScrolledText(log_frame, height=14, wrap=tk.WORD, font=("Consolas", 9))
         self._log.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
@@ -115,7 +127,10 @@ class OpsConsoleApp(tk.Tk):
 
     def _on_startup(self) -> None:
         self._append_chat("Nemotron", self._copilot.greet())
-        self._run_startup_workflow()
+        self._append_chat(
+            "Nemotron",
+            "Use the action buttons above, or click Workflow to run the full Y/N prompt sequence.",
+        )
 
     def _on_chat_send(self, _event=None) -> None:
         msg = self._entry.get().strip()
@@ -294,7 +309,11 @@ class OpsConsoleApp(tk.Tk):
             return
         if self._ask_yes_no(
             "Download params.json",
-            "Download config/params.json from validate-merge on Northflank?\n\nRUN? (Y/N)",
+            "Download config/params.json from Northflank validate-merge?\n\n"
+            "Requires: northflank login, all 4 shard jobs SUCCESS, merge job with "
+            "/app/config volume mount.\n\n"
+            "If no pod is running, this will start validate-merge briefly to fetch the file.\n\n"
+            "RUN? (Y/N)",
         ):
             self._enqueue_task(
                 "Download params.json",

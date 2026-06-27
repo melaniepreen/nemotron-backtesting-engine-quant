@@ -102,7 +102,7 @@ def _run_nf(
 
 
 def _json_out(args: list[str], *, on_line: Callable[[str], None] | None = None) -> dict | list | None:
-    code, text = _run_nf([*args, "--output", "json"], on_line=on_line, input_text="n\n")
+    code, text = _run_nf([*args, "--output", "json"], on_line=on_line)
     if code != 0:
         return None
     try:
@@ -158,13 +158,37 @@ def wait_for_job(
 
 
 def start_job(job: str, *, on_line: Callable[[str], None] | None = None) -> int:
-    """Trigger a new job run (answers CLI prompts with 'n')."""
-    code, _ = _run_nf(
-        ["start", "job", "run", "--projectId", project_id(), "--jobId", job, "--noDefaults"],
-        on_line=on_line,
-        input_text="n\n",
-    )
+    """Trigger a new job run without interactive CLI prompts."""
+    code, _ = _start_job_run(job, on_line=on_line)
     return code
+
+
+def _start_job_run(
+    job: str,
+    *,
+    on_line: Callable[[str], None] | None = None,
+) -> tuple[int, str | None]:
+    """Start a job run; return (exit code, run id if parsed)."""
+    code, text = _run_nf(
+        [
+            "start", "job", "run",
+            "--projectId", project_id(),
+            "--jobId", job,
+            "--input", "{}",
+            "--output", "json",
+        ],
+        on_line=on_line,
+    )
+    run_id: str | None = None
+    if code == 0:
+        try:
+            run = json.loads(text)
+            run_id = run.get("id") or run.get("runName")
+            if run_id and on_line:
+                on_line(f"  started run: {run_id}")
+        except json.JSONDecodeError:
+            pass
+    return code, run_id
 
 
 def tail_job_logs(
@@ -172,11 +196,152 @@ def tail_job_logs(
     *,
     on_line: Callable[[str], None] | None = None,
     lines: int = 40,
+    run_id: str | None = None,
 ) -> int:
-    return _run_nf(
-        ["get", "job", "logs", "--projectId", project_id(), "--jobId", job, "--tail", str(lines)],
-        on_line=on_line,
-    )[0]
+    args = [
+        "get", "job", "logs",
+        "--projectId", project_id(),
+        "--jobId", job,
+        "-l", str(lines),
+    ]
+    rid = run_id or (latest_run(job) or {}).get("id")
+    if rid:
+        args.extend(["--runId", str(rid)])
+    return _run_nf(args, on_line=on_line)[0]
+
+
+def _northflank_api_token() -> str | None:
+    for key in ("NORTHFLANK_API_TOKEN", "NF_API_TOKEN", "NORTHFLANK_TOKEN"):
+        val = os.environ.get(key, "").strip()
+        if val:
+            return val
+    return None
+
+
+def _parse_log_lines(raw: str) -> list[str]:
+    """Parse CLI text or JSON log output into plain lines."""
+    raw = raw.strip()
+    if not raw:
+        return []
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return [ln for ln in raw.splitlines() if ln.strip()]
+
+    if isinstance(payload, dict):
+        entries = payload.get("data") or payload.get("logs") or []
+    elif isinstance(payload, list):
+        entries = payload
+    else:
+        return [raw]
+
+    lines: list[str] = []
+    for entry in entries:
+        if isinstance(entry, str):
+            lines.append(entry)
+        elif isinstance(entry, dict):
+            line = entry.get("log") or entry.get("message") or entry.get("text")
+            if line:
+                lines.append(str(line))
+    return lines
+
+
+def fetch_job_logs(
+    job: str,
+    *,
+    lines: int = 40,
+    on_line: Callable[[str], None] | None = None,
+    timeout_seconds: float = 20.0,
+) -> str:
+    """Return recent log text for a job via CLI or REST API."""
+    exe = northflank_cli_path()
+    if exe:
+        cmd = [
+            exe,
+            "get", "job", "logs",
+            "--projectId", project_id(),
+            "--jobId", job,
+            "-l", str(lines),
+            "-o", "json",
+        ]
+        if on_line:
+            on_line("$ " + " ".join(cmd[1:]))
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(ROOT_DIR),
+                env=os.environ.copy(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired:
+            if on_line:
+                on_line(f"northflank CLI timed out after {timeout_seconds:.0f}s")
+            proc = None
+        if proc is not None and proc.returncode == 0:
+            parsed = _parse_log_lines(proc.stdout)
+            if parsed:
+                return "\n".join(parsed[-lines:])
+
+    token = _northflank_api_token()
+    if not token:
+        return ""
+
+    import urllib.error
+    import urllib.request
+
+    base = os.environ.get("NF_API_HOST", "https://api.northflank.com").rstrip("/")
+    url = (
+        f"{base}/v1/projects/{project_id()}/jobs/{job}/logs"
+        f"?lineLimit={lines}&direction=backward"
+    )
+    req = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            body = resp.read().decode("utf-8", errors="replace")
+        parsed = _parse_log_lines(body)
+        return "\n".join(parsed[-lines:]) if parsed else ""
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")[:200]
+        if on_line:
+            on_line(f"Northflank API logs HTTP {exc.code}: {detail}")
+        return ""
+    except OSError as exc:
+        if on_line:
+            on_line(f"Northflank API logs failed: {exc}")
+        return ""
+
+
+def collect_validation_logs(
+    *,
+    lines_per_job: int = 30,
+    on_line: Callable[[str], None] | None = None,
+    timeout_seconds: float = 15.0,
+) -> dict[str, str]:
+    """Tail recent logs from validation jobs (merge + shards when configured)."""
+    job_keys = ["merge", "ema_forex", "ema_crypto", "vg_forex", "vg_crypto", "upload"]
+    out: dict[str, str] = {}
+    for key in job_keys:
+        try:
+            job = job_id(key)
+        except KeyError:
+            continue
+        text = fetch_job_logs(
+            job,
+            lines=lines_per_job,
+            on_line=on_line,
+            timeout_seconds=timeout_seconds,
+        )
+        if text:
+            out[job] = text
+    return out
 
 
 def upload_history(*, on_line: Callable[[str], None] | None = None) -> int:
@@ -200,24 +365,174 @@ def upload_history(*, on_line: Callable[[str], None] | None = None) -> int:
     return code
 
 
-def download_params(*, on_line: Callable[[str], None] | None = None) -> int:
-    """Download merged params.json from validate-merge (or any job with volume mounted)."""
-    remote = os.environ.get("NORTHFLANK_REMOTE_PARAMS", "/app/config/params.json")
-    local = ROOT_DIR / "config" / "params.json"
-    local.parent.mkdir(parents=True, exist_ok=True)
-    merge = job_id("merge")
-    code, _ = _run_nf(
+def _download_params_once(
+    job: str,
+    *,
+    remote: str,
+    local: Path,
+    on_line: Callable[[str], None] | None = None,
+) -> tuple[int, str]:
+    return _run_nf(
         [
             "download", "job", "file",
             "--projectId", project_id(),
-            "--jobId", merge,
+            "--jobId", job,
             "--remotePath", remote,
             "--localPath", str(local.resolve()),
         ],
         on_line=on_line,
     )
-    if code == 0 and on_line:
-        on_line(f"Saved {local}")
+
+
+def download_params(*, on_line: Callable[[str], None] | None = None) -> int:
+    """Download merged params.json from a running Northflank job pod.
+
+    The Northflank CLI requires a live pod (`No running instance` otherwise).
+    If validate-merge is idle, we start it and retry while RUNNING so the
+    volume-mounted `/app/config/params.json` can be fetched.
+    """
+    remote = os.environ.get("NORTHFLANK_REMOTE_PARAMS", "/app/config/params.json")
+    local = ROOT_DIR / "config" / "params.json"
+    local.parent.mkdir(parents=True, exist_ok=True)
+    download_job = job_id(os.environ.get("NORTHFLANK_JOB_DOWNLOAD", "merge"))
+
+    code, text = _download_params_once(
+        download_job, remote=remote, local=local, on_line=on_line,
+    )
+    if code == 0:
+        if on_line:
+            on_line(f"Saved {local}")
+        return 0
+
+    needs_running = "No running instance" in text
+    if not needs_running:
+        return code
+
+    if on_line:
+        on_line(
+            f"No running pod on {download_job} — starting it so Northflank can stream the file."
+        )
+        on_line(
+            "Tip: validate-merge must mount the shared volume at /app/config and "
+            "all four shard jobs must have finished successfully."
+        )
+
+    if start_job(download_job, on_line=on_line) != 0:
+        return 1
+
+    deadline = time.monotonic() + 180.0
+    last_attempt = 0.0
+    while time.monotonic() < deadline:
+        run = latest_run(download_job)
+        if not run:
+            time.sleep(2.0)
+            continue
+
+        status = str(run.get("status", "")).upper()
+        if status == "RUNNING" and time.monotonic() - last_attempt >= 1.0:
+            last_attempt = time.monotonic()
+            code, _ = _download_params_once(
+                download_job, remote=remote, local=local, on_line=on_line,
+            )
+            if code == 0:
+                if on_line:
+                    on_line(f"Saved {local}")
+                return 0
+
+        if run.get("concluded") and status in TERMINAL_STATUSES:
+            if status != "SUCCESS" and on_line:
+                on_line(f"  {download_job} finished with status={status}")
+                tail_job_logs(download_job, on_line=on_line, lines=40)
+            code, text = _download_params_once(
+                download_job, remote=remote, local=local, on_line=on_line,
+            )
+            if code == 0:
+                if on_line:
+                    on_line(f"Saved {local}")
+                return 0
+            if on_line:
+                on_line(
+                    f"Download failed ({text.strip() or 'remote file missing'}). "
+                    "Run all four shard jobs, then validate-merge, then retry DL params.json."
+                )
+            return 1
+
+        time.sleep(1.5)
+
+    if on_line:
+        on_line(f"  timeout waiting to download from {download_job}")
+    return 1
+
+
+def wait_for_jobs(
+    jobs: list[str],
+    *,
+    on_line: Callable[[str], None] | None = None,
+    poll_seconds: float = 15.0,
+    timeout_seconds: float = 14400.0,
+) -> int:
+    """Poll multiple jobs until all succeed or one fails. Returns 0 only if all SUCCESS."""
+    pending = set(jobs)
+    last_status: dict[str, str] = {}
+    deadline = time.monotonic() + timeout_seconds
+    while pending and time.monotonic() < deadline:
+        finished: list[str] = []
+        for job in sorted(pending):
+            run = latest_run(job)
+            if not run:
+                if on_line:
+                    on_line(f"  waiting for first run of {job}...")
+                continue
+            status = str(run.get("status", "")).upper()
+            if status != last_status.get(job) and on_line:
+                on_line(f"  {job}: {status}")
+                last_status[job] = status
+            if run.get("concluded") and status in TERMINAL_STATUSES:
+                if status != "SUCCESS":
+                    if on_line:
+                        on_line(f"  {job} finished with status={status}")
+                    return 1
+                finished.append(job)
+        for job in finished:
+            pending.discard(job)
+        if pending:
+            time.sleep(poll_seconds)
+    if pending and on_line:
+        on_line(f"  timeout waiting for: {', '.join(sorted(pending))}")
+    return 1 if pending else 0
+
+
+def run_shards_parallel(
+    *,
+    on_line: Callable[[str], None] | None = None,
+    sequential: bool = False,
+) -> int:
+    """Run all four validation shards, then return. Default: start all jobs in parallel."""
+    if sequential:
+        for key in SHARD_JOB_KEYS:
+            if run_shard(key, on_line=on_line) != 0:
+                return 1
+        return 0
+
+    if on_line:
+        on_line("\n=== Starting 4 shard jobs in parallel (EMA/VG × FX/crypto) ===")
+
+    started: list[tuple[str, str]] = []
+    for key in SHARD_JOB_KEYS:
+        job = job_id(key)
+        if on_line:
+            on_line(f"\n--- trigger {job} ({key}) ---")
+        code, run_id = _start_job_run(job, on_line=on_line)
+        if code != 0:
+            return code
+        started.append((job, run_id or ""))
+
+    jobs = [job for job, _ in started]
+    if on_line:
+        on_line("\n=== Waiting for all shards to finish ===")
+    code = wait_for_jobs(jobs, on_line=on_line, timeout_seconds=14400.0)
+    for job, _ in started:
+        tail_job_logs(job, on_line=on_line)
     return code
 
 
@@ -248,8 +563,9 @@ def run_full_northflank_pipeline(
     on_line: Callable[[str], None] | None = None,
     skip_upload: bool = False,
     download: bool = True,
+    sequential_shards: bool = False,
 ) -> int:
-    """Run 4 shard jobs sequentially, merge, optionally download params.json."""
+    """Run 4 shard jobs (parallel by default), merge, optionally download params.json."""
     if not northflank_available():
         if on_line:
             on_line("Install Northflank CLI and run: northflank login")
@@ -257,7 +573,10 @@ def run_full_northflank_pipeline(
 
     if on_line:
         on_line(f"Project: {project_id()}")
-        on_line("Shard jobs run one-at-a-time (ReadWriteOnce volume).")
+        if sequential_shards:
+            on_line("Shard jobs run one-at-a-time (--sequential).")
+        else:
+            on_line("Shard jobs run in parallel; merge runs after all four finish.")
 
     if not skip_upload:
         upload_job = job_id("upload")
@@ -274,9 +593,8 @@ def run_full_northflank_pipeline(
         if on_line:
             on_line(f"Upload done. Terminate {upload_job} in the UI if still running (volume stays).")
 
-    for key in SHARD_JOB_KEYS:
-        if run_shard(key, on_line=on_line) != 0:
-            return 1
+    if run_shards_parallel(on_line=on_line, sequential=sequential_shards) != 0:
+        return 1
 
     if run_merge(on_line=on_line) != 0:
         return 1

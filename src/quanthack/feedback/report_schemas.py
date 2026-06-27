@@ -217,6 +217,7 @@ class DailyReportKPIs(BaseModel):
     validated_manifest: dict = Field(default_factory=dict)
     edge_stats: dict = Field(default_factory=dict)
     validation_report_summary: dict = Field(default_factory=dict)
+    northflank_logs: dict[str, str] = Field(default_factory=dict)
 
 
 class DailyRoundReport(BaseModel):

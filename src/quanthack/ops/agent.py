@@ -83,7 +83,8 @@ class OpsCopilot:
                 f"QuantHack Ops Console (local mode)\n"
                 f"Report model: {report_model()}\n"
                 f"Status: {sym_part}\n\n"
-                "Set DOUBLEWORD_API_KEY or NEMOTRON_API_KEY + pip install pydantic-ai for Nemotron chat."
+                "Set NEMOTRON_API_KEY (https://build.nvidia.com), DOUBLEWORD_API_KEY, "
+                "or PYDANTIC_AI_GATEWAY_API_KEY + pip install pydantic-ai for Nemotron chat."
             )
         return (
             f"QuantHack Ops Console — Nemotron 3 Ultra ({self.model_label})\n"
