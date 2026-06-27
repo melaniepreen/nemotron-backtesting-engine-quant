@@ -11,6 +11,12 @@ from pathlib import Path
 
 from quanthack.config import ROOT_DIR
 from quanthack.feedback.llm_routing import llm_route_label, report_model
+from quanthack.ops.northflank_cli import (
+    download_params as northflank_download_params,
+    northflank_available,
+    run_full_northflank_pipeline,
+    upload_history as northflank_upload_history,
+)
 
 SHARD_DIR = ROOT_DIR / "data" / "backtests" / "shards"
 

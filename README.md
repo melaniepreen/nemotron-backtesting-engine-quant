@@ -1,10 +1,21 @@
 # Quanthack Trading System
 
+**Sponsors used:** [Pydantic](https://docs.pydantic.dev/) (typed schemas + validation) · [Pydantic Logfire](https://logfire.pydantic.dev/) (observability) · [NVIDIA Nemotron 3 Ultra](https://build.nvidia.com/) via [Doubleword](https://docs.doubleword.ai/) or direct API (offline reports) · [Anthropic Claude](https://www.anthropic.com/) (optional round summary) · [Northflank](https://northflank.com/) (cloud validation jobs) · MetaTrader 5 (live execution on Windows). Keys and setup: `docs/SPONSOR_SETUP.md`.
+
+**Ops UI — where to run it:** The Nemotron **popup ops console** runs **locally on Windows only** (same PC as MT5 live trading — **not** on Northflank). From the repo root in PowerShell, with `.env` loaded (`LOGFIRE_TOKEN`, `DOUBLEWORD_API_KEY` or `NEMOTRON_API_KEY`, optional `DAILY_REPORT_TRADER_NAME`):
+
+```powershell
+pip install pydantic-ai fpdf2   # once
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_ops_agent.py
+```
+
+Opens a **Tkinter** window (`src/quanthack/ops/ui.py`): chat with Nemotron, or use Y/N prompts to launch validation (local or **Northflank via CLI**), live trading (`run_live.py`), close-all (`close_all.py`), or daily PDF (`run_daily_report.py`). Northflank: buttons **1b. Northflank** / **DL params.json**, or `scripts/run_northflank_ops.py`.
+
 **Competition:** Quanthack AI Trading Competition — 4-day horizon, 15-min cycles, 15 instruments (8 FX, 2 metals, 5 crypto), $1 M demo equity on MetaTrader 5.
 
 **Scoring:** `Final Score = 70% × Return Rank + 15% × Drawdown Rank + 10% × Sharpe Rank + 5% × Risk Discipline`
 
-**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. Offline validation runs **strategy buckets** (A/B today; **C** for future plug-ins) through the same MCPT + finals gate; survivors are horse-raced per symbol. One sizing rule (fixed fraction). No Kelly, **no LLM in the trading loop**, **no GNN at runtime** (Bucket B uses graph *geometry* only).
+**Design philosophy:** Keep it simple and only trade what is *statistically proven* to beat random chance. Offline validation — nicknamed **the Hunger Games** — runs **strategy buckets** (A/B today; **C** for future plug-ins) through the same MCPT + finals gate; only survivors are horse-raced per symbol and admitted to live. One sizing rule (fixed fraction). No Kelly, **no LLM in the trading loop**, **no GNN at runtime** (Bucket B uses graph *geometry* only).
 
 **LLMs (offline reports only — never place orders):**
 
@@ -47,7 +58,7 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
   │    3. Walk-forward test     4. Walk-forward MCPT            │
   │    (+ CPCV / DSR / PBO / FDR when --finals-gate)            │
   │                                                             │
-  │  validate-merge  ──► horse-race A vs B per symbol           │
+  │  validate-merge  ──► Hunger Games finale: horse-race A vs B │
   │       → config/params.json  "validated": { SYMBOL: … }    │
   └────────────────────────────┬────────────────────────────────┘
                                │ download params.json to PC
@@ -93,7 +104,7 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
 
 **Environments.** **Northflank** runs offline validation only (no MT5): Git buildpack installs `requirements.txt`; parquet lives on a persistent volume; four shard jobs write JSON, merge produces `params.json`. **Windows** imports history, uploads to Northflank, runs **live** trading via MetaTrader 5 (`requirements-windows.txt` includes `MetaTrader5`). You can also validate entirely on Windows with `run_validation.py --days 0` — same gate, no shards.
 
-**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, an unvalidated visibility-graph expert, and Kelly sizing. It lost money because signals were tuned for *forecast accuracy*, not *profitability*. The system now uses a **bucket registry**: each strategy idea (EMA, VG-Regime, future Donchian / custom / neural) implements the same offline template — development history → in-sample optimiser → 4-stage MCPT → optional finals guards → write `"method"` + params to `validated`. Sharded Northflank jobs split EMA/VG and FX/crypto so heavy runs finish in parallel; merge horse-races A vs B per symbol. Live only dispatches experts for symbols that passed. See [§2b](#2b-validation-on-northflank).
+**What changed and why.** The earlier system routed every symbol through a Nemotron regime classifier, an unvalidated visibility-graph expert, and Kelly sizing. It lost money because signals were tuned for *forecast accuracy*, not *profitability*. The system now uses a **bucket registry** and **the Hunger Games** validation engine: each strategy idea (EMA, VG-Regime, future Donchian / custom / neural) implements the same offline template — development history → in-sample optimiser → 4-stage MCPT → optional finals guards → write `"method"` + params to `validated`. Sharded Northflank jobs split EMA/VG and FX/crypto so heavy runs finish in parallel; merge horse-races A vs B per symbol. Live only dispatches experts for symbols that passed the gate. See [§2b](#2b-validation-on-northflank).
 
 ---
 
@@ -150,9 +161,9 @@ Import **≥ 5 years** of parquet if you run `--method both` or `visibility_geom
 
 ---
 
-## 2b. Validation on Northflank
+## 2b. Validation on Northflank (the Hunger Games)
 
-Heavy validation runs on **[Northflank](https://northflank.com)** (project **PRINCESSA**). This is **not** a custom Dockerfile you maintain — validation jobs **build from Git** with the **Heroku buildpack** (`requirements.txt`, Linux-safe, no MetaTrader5). Only the **`upload-help`** job uses a **public Alpine image** so you can copy parquet onto a persistent volume.
+Heavy validation — **the Hunger Games** (MCPT gate + per-symbol bucket horse-race) — runs on **[Northflank](https://northflank.com)** (project **PRINCESSA**). This is **not** a custom Dockerfile you maintain — validation jobs **build from Git** with the **Heroku buildpack** (`requirements.txt`, Linux-safe, no MetaTrader5). Only the **`upload-help`** job uses a **public Alpine image** so you can copy parquet onto a persistent volume.
 
 ```
   PC: import parquet → data/history/*.parquet
@@ -240,7 +251,7 @@ See also `scripts/run_validation_northflank.sh` (single-job preset) and `docs/SP
 
 `src/quanthack/backtest/mcpt.py` + `scripts/run_validation.py`
 
-Every bucket — present or future — follows the same contract: **optimise on development data → MCPT → walk-forward → write survivors to `"validated"`**. Live trading never runs a bucket that failed the gate.
+Every bucket — present or future — follows the same **Hunger Games** contract: **optimise on development data → MCPT → walk-forward → write survivors to `"validated"`**. Live trading never runs a bucket that failed the gate.
 
 ### Strategy buckets (A / B / C)
 
@@ -509,6 +520,18 @@ If equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` ($1 M − $100 K = $9
 
 ## 9. How to Run
 
+### Ops UI (Windows — recommended entry point)
+
+Same machine as MT5. Opens the Tkinter ops console (see top of this README):
+
+```powershell
+pip install pydantic-ai fpdf2
+$env:DAILY_REPORT_TRADER_NAME="Morgan Chen"   # optional persona for daily PDF
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_ops_agent.py
+```
+
+Use the console for Hunger Games validation (local or Northflank shards via `run_all_validation.py`), live `--demo` / live, emergency close-all, and daily report PDF. **Do not** run `run_ops_agent.py` on Northflank — no display server and no MT5 there.
+
 ### Local (Windows + MT5)
 
 ```powershell
@@ -590,6 +613,9 @@ quant-hack-mp/
 │   └── trade_logs/           # Per-session trade logs (JSON, timestamped)
 ├── scripts/
 │   ├── run_live.py           # Main live/demo runner
+│   ├── run_ops_agent.py      # Tkinter ops console (Windows only)
+│   ├── run_all_validation.py # Hunger Games: all shards + merge (local trigger)
+│   ├── run_daily_report.py   # Standalone daily PDF → Desktop
 │   ├── run_validation.py     # 4-stage MCPT validation + edge selection
 │   ├── import_crypto_ccxt.py # Pull 3–5y of 15m crypto candles via ccxt
 │   ├── import_histdata.py    # HistData.com forex M1 → M15 history
@@ -617,6 +643,10 @@ quant-hack-mp/
     │   ├── strategy_report.py # Nemotron post-round StrategyReport (optional)
     │   ├── validation_report.py # Nemotron pre-live briefing (optional)
     │   └── llm_routing.py     # Doubleword / NVIDIA Nemotron routing
+    ├── ops/
+    │   ├── agent.py           # Nemotron ops copilot (chat context)
+    │   ├── tasks.py           # Validation / live / close / report runners
+    │   └── ui.py              # Tkinter popup console
     ├── risk/
     │   ├── circuit_breaker.py
     │   ├── sizing.py          # FixedFractionSizer
@@ -627,31 +657,6 @@ quant-hack-mp/
 ```
 
 ---
-
-## 11b. FINALS profile (24h, cumulative-compounding scoring)
-
-The finals score is `70% ReturnRank + 15% DrawdownRank + 10% Sharpe(15-min-equity)Rank
-+ 5% RiskDiscipline`, compounding on a fixed $1M base where a stop-out is
-unrecoverable. The finals build layers four things on top of the EMA + MCPT core
-(`config/defaults.yaml` → `profile: finals_24h`):
-
-- **Offline statistical guards** (`src/quanthack/backtest/`, validation only — never in the live loop):
-  - `cpcv.py` — Combinatorial Purged CV with purge+embargo → `P(positive OOS return)` (gate `>= 0.80`) and **PBO** (gate `< 0.10`).
-  - `deflated_sharpe.py` — **Deflated Sharpe Ratio**, discounting the in-sample Sharpe for the number of λ trials and non-normality (gate `> 0.5`).
-  - `mcpt.benjamini_hochberg` — **Benjamini–Hochberg FDR** across all symbols, so 15 simultaneous MCPT tests don't manufacture false survivors.
-  - Full gate (default, `run_validation.py --finals-gate`): net PF > 1 **AND** MCPT significant after FDR **AND** CPCV P(+) ≥ 0.80 **AND** PBO < 0.10 **AND** DSR > 0.5.
-- **Live 15-min-equity vol-targeter** (`risk/sizing.py::vol_target_scale`): scales exposure to keep the *std of 15-min equity returns* near `vol_target_15m_equity`. Because the scored Sharpe is `mean/std` of 15-min equity returns, a smoother equity curve directly lifts the Sharpe (10%) and Drawdown (15%) ranks. Fed by `pipeline.equity_returns_15m`.
-- **Protective sizing defaults**: `per_trade_risk_fraction 0.012`, target effective leverage ~3× (hard cap 5×, never near the 30× / 30%-margin stop-out), `per_round_drawdown_cap_pct 0.07`, de-risk at 250% margin level.
-- **Offline Nemotron post-round report** (`feedback/report_schemas.py` + `feedback/strategy_report.py`): a typed Pydantic `StrategyReport` (guaranteed-valid JSON) keyed to the four scored metrics, routed to Nemotron via the Pydantic AI Gateway when configured, traced in Logfire, written to `params.json["last_round_report"]`. **Optional** — no Nemotron key is needed to trade; without one it falls back to a deterministic local report.
-
-```powershell
-# Finals validation (deep history, all guards on by default):
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
-# Legacy 4-stage gate only (no CPCV/DSR/PBO/FDR):
-$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --no-finals-gate
-```
-
-**Data:** validate on **deep history** in `data/history/*.parquet`. Import **≥ 5 years** for VG (`import_crypto_ccxt.py --years 5`, HistData 2021→2026). EMA-only can use **3 years**. CPCV needs many bars — the 1-month competition zip (`pricer-output-…zip`, ≈2,880 bars) is too small for the gate; use it only as a recent sanity check.
 
 ## 12. Honest Caveats
 

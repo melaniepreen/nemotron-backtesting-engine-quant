@@ -12,8 +12,11 @@ from quanthack.ops.agent import OpsCopilot
 from quanthack.ops.tasks import (
     close_positions,
     load_validated_summary,
+    northflank_available,
+    northflank_download_params,
     run_all_validation_shards,
     run_daily_report,
+    run_full_northflank_pipeline,
     run_live_trading,
 )
 
@@ -49,6 +52,13 @@ class OpsConsoleApp(tk.Tk):
         btn_row = ttk.Frame(self)
         btn_row.pack(fill=tk.X, padx=10, pady=8)
         ttk.Button(btn_row, text="1. Run validation", command=self._prompt_validation).pack(
+            side=tk.LEFT, padx=4,
+        )
+        nf_label = "1b. Northflank" if northflank_available() else "1b. Northflank (no CLI)"
+        ttk.Button(btn_row, text=nf_label, command=self._prompt_northflank).pack(
+            side=tk.LEFT, padx=4,
+        )
+        ttk.Button(btn_row, text="DL params.json", command=self._prompt_download_params).pack(
             side=tk.LEFT, padx=4,
         )
         ttk.Button(btn_row, text="2. Run live", command=self._prompt_live).pack(side=tk.LEFT, padx=4)
@@ -225,11 +235,71 @@ class OpsConsoleApp(tk.Tk):
         self._append_chat("Nemotron", "Workflow prompts complete. Chat anytime or use the buttons.")
 
     def _prompt_validation(self) -> None:
-        if self._ask_yes_no(
-            "Validation",
-            "Run all 4 validation shards + merge into params.json?\n\nRUN? (Y/N)",
-        ):
+        local_msg = (
+            "Run all 4 validation shards + merge LOCALLY on this PC?\n"
+            "(Uses data/history parquet on disk.)\n\nRUN? (Y/N)"
+        )
+        nf_msg = (
+            "Run Northflank pipeline via CLI instead?\n"
+            "(upload-help → 4 shards → merge → download params.json)\n\nRUN on Northflank? (Y/N)"
+        )
+        if self._ask_yes_no("Validation", local_msg):
             self._enqueue_task("Validation (4 shards + merge)", run_all_validation_shards)
+            return
+        if northflank_available() and self._ask_yes_no("Northflank validation", nf_msg):
+            skip_upload = self._ask_yes_no(
+                "Skip upload?",
+                "Parquet already on the Northflank volume?\n\nYes = skip upload-help step",
+            )
+            self._enqueue_task(
+                "Northflank (shards + merge + download)",
+                lambda on_line=None: run_full_northflank_pipeline(
+                    on_line=on_line, skip_upload=skip_upload, download=True,
+                ),
+            )
+
+    def _prompt_northflank(self) -> None:
+        if not northflank_available():
+            messagebox.showerror(
+                "Northflank CLI",
+                "Install the Northflank CLI and run: northflank login",
+                parent=self,
+            )
+            return
+        skip_upload = self._ask_yes_no(
+            "Northflank pipeline",
+            "Parquet already on the Northflank volume (davoid)?\n\n"
+            "Yes = skip upload-help\nNo = start upload-help and upload from data/history",
+        )
+        if not self._ask_yes_no(
+            "Confirm",
+            "Run 4 shard jobs → merge → download params.json via CLI?\n"
+            "(VG shards may take 1+ hours each.)\n\nRUN? (Y/N)",
+        ):
+            return
+        self._enqueue_task(
+            "Northflank (shards + merge + download)",
+            lambda on_line=None: run_full_northflank_pipeline(
+                on_line=on_line, skip_upload=skip_upload, download=True,
+            ),
+        )
+
+    def _prompt_download_params(self) -> None:
+        if not northflank_available():
+            messagebox.showerror(
+                "Northflank CLI",
+                "Install the Northflank CLI and run: northflank login",
+                parent=self,
+            )
+            return
+        if self._ask_yes_no(
+            "Download params.json",
+            "Download config/params.json from validate-merge on Northflank?\n\nRUN? (Y/N)",
+        ):
+            self._enqueue_task(
+                "Download params.json",
+                lambda on_line=None: northflank_download_params(on_line=on_line),
+            )
 
     def _prompt_live(self) -> None:
         summary = load_validated_summary()
