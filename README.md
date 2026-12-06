@@ -1,4 +1,85 @@
-# Quanthack Trading System
+# Quanthack backtesting engine
+
+Regime-routed trading system for the Quanthack AI Trading Competition: validate strategies offline, then (and only then) run them live through MetaTrader 5.
+
+The design is conservative by intent. Offline validation — walk-forward plus Monte Carlo permutation tests (MCPT) — has to show that a strategy beats random chance before it is allowed to trade. Large language models write post-trade reports. They do not place orders.
+
+## What it does
+
+- Loads 15-minute history for 15 instruments (8 FX, 2 metals, 5 crypto).
+- Routes each symbol through a regime agent, then a **stable** expert (EMA-style rules, mostly FX) or a **volatile** expert (visibility-graph / time-geometric rules, mostly crypto).
+- Sizes positions with a single fixed-fraction rule and ATR-based stops. No Kelly criterion in the live loop.
+- Gates candidates with MCPT and a finals walk-forward. Strategies that fail stay out.
+- Optionally talks to NVIDIA Nemotron (via Doubleword or a direct API) and Claude for offline PDF / round reports only.
+- Provides a Windows-only Tkinter ops console on the same machine as MT5, plus Northflank jobs for cloud validation.
+
+Competition framing in the repo: 4-day horizon, 15-minute cycles, $1M demo equity. Scoring is weighted toward return, with drawdown, Sharpe, and risk discipline as smaller components.
+
+## Tech stack
+
+| Area | Tools (from the repo) |
+|------|------------------------|
+| Language | Python 3.11+ |
+| Schemas & config | Pydantic, PyYAML, python-dotenv |
+| Data | pandas, PyArrow, NumPy |
+| Observability | Pydantic Logfire |
+| Validation compute | Northflank (Linux); local scripts |
+| Live execution | MetaTrader 5 (Windows) |
+| Optional reports | Pydantic AI, NVIDIA Nemotron 3 Ultra, Anthropic Claude, fpdf2 |
+| UI | Tkinter ops console (`scripts/run_ops_agent.py`) |
+
+Package layout lives under `src/quanthack/` (`backtest/`, `agents/`, `execution/`, `risk/`, `feedback/`, `ops/`, `data/`).
+
+## How to run
+
+Clone the repo, create a virtualenv, and install the environment that matches your machine.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+```
+
+- Linux / Northflank validation (no MT5 wheel): `pip install -r requirements.txt` or `requirements-northflank.txt`
+- Windows + live MT5: `pip install -r requirements-windows.txt`
+
+Copy `.env.example` to `.env` and fill in the keys described in `docs/SPONSOR_SETUP.md` and `docs/metatrader5-integration.md`. Do not commit `.env`.
+
+Import history, then validate before anything live:
+
+```bash
+# examples — see scripts/ for the full set
+python scripts/import_histdata.py
+python scripts/import_crypto_ccxt.py
+python scripts/run_validation.py
+```
+
+Ops console (Windows, local only, same PC as MT5):
+
+```powershell
+pip install pydantic-ai fpdf2   # once
+$env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_ops_agent.py
+```
+
+Smoke checks: `scripts/smoke_test.py`, `scripts/test_mt5_connection.py`.
+
+## Screenshots
+
+<!-- Add a capture of the Tkinter ops console and a validation report PDF here. -->
+_Add screenshots: ops console, a validation run, and a daily report._
+
+## Honest caveats
+
+- Most symbols will not validate, and that is the point. If nothing passes, the system stands aside.
+- Validation needs enough history. Defaults assume multi-year M15 data; `insufficient_data` means import more, or lower train/step windows.
+- 15-minute bars were not the horizon in the source time-geometric paper; EMA and VG-regime rules are adapted to M15 and gated by MCPT profitability, not forecast R².
+- No LLM in the trading loop. Orders come only from validated parameters in `params.json`.
+- Re-run validation as history grows.
+
+---
+
+## Full technical write-up
+
+## Quanthack Trading System
 
 **Sponsors used:** [Pydantic](https://docs.pydantic.dev/) (typed schemas + validation) · [Pydantic Logfire](https://logfire.pydantic.dev/) (observability) · [NVIDIA Nemotron 3 Ultra](https://build.nvidia.com/) via [Doubleword](https://docs.doubleword.ai/) or direct API (offline reports) · [Anthropic Claude](https://www.anthropic.com/) (optional round summary) · [Northflank](https://northflank.com/) (cloud validation jobs) · MetaTrader 5 (live execution on Windows). Keys and setup: `docs/SPONSOR_SETUP.md`.
 
@@ -29,7 +110,7 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
 
 ---
 
-## 1. Architecture Overview
+### 1. Architecture Overview
 
 ```
   LOCAL (Windows) — import history once
@@ -108,11 +189,11 @@ Nemotron is reached via **Pydantic AI** — default route is the **Doubleword ga
 
 ---
 
-## 2. Getting Backtest Data (do this first)
+### 2. Getting Backtest Data (do this first)
 
 The MT5 demo feed only holds ~2 weeks of M15 history per symbol — far too little to validate anything. Import deep history into `data/history/{SYMBOL}_m15.parquet` (validator reads this first). **Import at least 5 years** if you validate VG; **3 years** is enough for EMA-only runs.
 
-### Forex — HistData.com (free 1-minute data)
+#### Forex — HistData.com (free 1-minute data)
 
 HistData only serves **M1 / tick** data, as CSV zips organised by pair/year.
 
@@ -134,7 +215,7 @@ HistData only serves **M1 / tick** data, as CSV zips organised by pair/year.
 
 HistData M1 timestamps are US Eastern (EST, no DST); the importer converts them to UTC.
 
-### Crypto — ccxt (live exchange history)
+#### Crypto — ccxt (live exchange history)
 
 `ccxt` pulls 15-minute candles straight from an exchange (Binance by default; USDT pairs ≈ USD):
 
@@ -145,7 +226,7 @@ HistData M1 timestamps are US Eastern (EST, no DST); the importer converts them 
 
 This pages back through `fetch_ohlcv` and writes `data/history/{SYMBOL}_m15.parquet`. No API key needed. Tickers not listed on the exchange (e.g. `BARUSD`) are skipped with a warning.
 
-### Then validate against the deep history
+#### Then validate against the deep history
 
 **Local (Windows):**
 
@@ -161,7 +242,7 @@ Import **≥ 5 years** of parquet if you run `--method both` or `visibility_geom
 
 ---
 
-## 2b. Validation on Northflank (the Hunger Games)
+### 2b. Validation on Northflank (the Hunger Games)
 
 Heavy validation — **the Hunger Games** (MCPT gate + per-symbol bucket horse-race) — runs on **[Northflank](https://northflank.com)** (project **PRINCESSA**). This is **not** a custom Dockerfile you maintain — validation jobs **build from Git** with the **Heroku buildpack** (`requirements.txt`, Linux-safe, no MetaTrader5). Only the **`upload-help`** job uses a **public Alpine image** so you can copy parquet onto a persistent volume.
 
@@ -181,7 +262,7 @@ Heavy validation — **the Hunger Games** (MCPT gate + per-symbol bucket horse-r
   validate-merge  ──► config/params.json  ──► download to PC → run_live.py
 ```
 
-### What runs where
+#### What runs where
 
 | Step | Northflank job | Type | Run command |
 |------|----------------|------|-------------|
@@ -194,7 +275,7 @@ Heavy validation — **the Hunger Games** (MCPT gate + per-symbol bucket horse-r
 
 Shard jobs use `--no-write` (JSON only). Only **merge** updates `params.json`. Scripts live under `scripts/northflank/`; merge logic in `scripts/merge_validation_shards.py`.
 
-### One-time setup
+#### One-time setup
 
 1. **Volume** `quanthack-data` (8 GB+). Mount on every validation job at **`/app/data/history`** (parquet + shard JSON). **`validate-merge` only:** also mount **`/app/config`** for `params.json`.
    - Parquet: `/app/data/history/*_m15.parquet`
@@ -206,7 +287,7 @@ Shard jobs use `--no-write` (JSON only). Only **merge** updates `params.json`. S
 
 4. **Dependencies:** `requirements.txt` = Linux/Northflank. Local Windows + MT5: `pip install -r requirements-windows.txt`.
 
-### Upload history (PC → volume)
+#### Upload history (PC → volume)
 
 `upload-help` staying **Running** with quiet logs is normal — it does **not** upload by itself.
 
@@ -225,14 +306,14 @@ northflank upload job file `
 3. Optional: **Shell access** on `upload-help` → `ls /app/data/history/` (expect `EURUSD_m15.parquet`, …).
 4. **Terminate** `upload-help` when done (data stays on the volume).
 
-### Run validation
+#### Run validation
 
 1. **Push** code: `git push final_quant_hack main` (or your remote).
 2. **Rebuild** each Git job (Builds → Rebuild) so it picks up the latest commit — **Run alone reuses an old image**.
 3. Run all **four shard jobs** in parallel; wait until each shows **Finished**.
 4. Run **`validate-merge`**; download `config/params.json` to your PC.
 
-### Logs — success vs failure
+#### Logs — success vs failure
 
 | Log | Meaning |
 |-----|---------|
@@ -246,13 +327,13 @@ See also `scripts/run_validation_northflank.sh` (single-job preset) and `docs/SP
 
 ---
 
-## 3. The Validation Engine (the most important part)
+### 3. The Validation Engine (the most important part)
 
 `src/quanthack/backtest/mcpt.py` + `scripts/run_validation.py`
 
 Every bucket — present or future — follows the same **Hunger Games** contract: **optimise on development data → MCPT → walk-forward → write survivors to `"validated"`**. Live trading never runs a bucket that failed the gate.
 
-### Strategy buckets (A / B / C)
+#### Strategy buckets (A / B / C)
 
 | Bucket | `method` id | Status | Idea | Development data | Optimiser selects |
 |--------|-------------|--------|------|------------------|-------------------|
@@ -271,7 +352,7 @@ CLI today: `--method ema | visibility_geometric | both` (A vs B horse-race). **`
 
 **Validated-only gate (live):** If `"validated"` is non-empty, `run_live.py` / `pipeline.py` **skips every symbol not listed**. For each listed symbol, `"method"` chooses the expert (A/B/C). The gate does **not** hard-code EMA — it only admits symbols that passed offline MCPT for whatever bucket won. Empty `"validated"` ⇒ stand aside (unless `--force`, which defaults to Bucket A params).
 
-### Where to edit validation settings
+#### Where to edit validation settings
 
 Use this table when you want to change how much history is tested, how walk-forward rolls, or how strict the gate is.
 
@@ -326,15 +407,15 @@ A strategy is only trusted if it survives **all four** stages, in order (same te
 
 **Pass criteria:** in-sample p ≤ 0.05 **AND** walk-forward p ≤ 0.05 **AND** walk-forward profit factor > 1.
 
-### Why permutation testing?
+#### Why permutation testing?
 
 Shuffling the bar-to-bar returns destroys serial structure while keeping the return distribution identical. A strategy with a genuine edge relies on that serial structure, so it should perform far worse on the shuffles. If the real edge isn't better than ~95% of random shuffles, it is noise and we refuse to trade it.
 
-### The strategies being tested
+#### The strategies being tested
 
 **Bucket A (EMA):** one-sided EMA mean-reversion — long when EMA sits above price, short when below. **Bucket B (VG-Regime):** HVG degree → trend-follow or mean-revert (§4b). **Bucket C:** your rule, same MCPT shell. Live experts mirror the backtest for whichever `"method"` won validation — no drift between offline and live.
 
-### Running it
+#### Running it
 
 ```powershell
 $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
@@ -350,7 +431,7 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 
 ---
 
-## 4. Bucket A — EMA Expert (`method: ema`)
+### 4. Bucket A — EMA Expert (`method: ema`)
 
 `src/quanthack/agents/stable_expert.py` (`EMAExpert`)
 
@@ -365,7 +446,7 @@ Only one-sided EMAs are used — never centred / two-sided MAs, which need futur
 
 ---
 
-## 4b. Bucket B — VG-Regime Trader (`method: visibility_geometric`)
+### 4b. Bucket B — VG-Regime Trader (`method: visibility_geometric`)
 
 **Concrete name:** **VG-Regime Trader (VGRT)** — the live class is `VisibilityExpert`; validation bucket id is `visibility_geometric`.
 
@@ -376,7 +457,7 @@ Only one-sided EMAs are used — never centred / two-sided MAs, which need futur
 | Lacasa, Luque, Ballesteros, Luque & Nuño (2008), *PNAS* — visibility graphs | HVG adjacency on each M15 price window (`visibility_graph.py`) |
 | Gregnanin, De Smedt, Gnecco & Parton (2026), arXiv:2605.21192 — Time-Geometric model | Motivation: geometry of the series carries signal beyond pure time-lags; we use HVG degree as a lightweight regime feature instead of a GNN head |
 
-### Signal (live = backtest)
+#### Signal (live = backtest)
 
 On each bar, take the trailing **window** of closes (validated grid: 32 or 48 bars ≈ 8–12 h on M15). Build the HVG and compute **normalised average degree** (mean node degree ÷ \((n-1)\)).
 
@@ -393,7 +474,7 @@ else:                          # "choppy seas" — random-like graph
 
 `threshold` and `window` come from validation (`params.json` → `"window"`, `"threshold"`), not from an LLM or online learner.
 
-### Validation (`visibility_mcpt.py`)
+#### Validation (`visibility_mcpt.py`)
 
 Same four stages as EMA, different parameter grid:
 
@@ -418,7 +499,7 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 
 ---
 
-## 4c. Bucket C — Custom strategies (future / plug-in)
+### 4c. Bucket C — Custom strategies (future / plug-in)
 
 **Purpose:** Let anyone test a **strategy idea** on the same development pipeline (2022–2026 M15 history, optimiser, 4-stage MCPT, finals guards) without forking the live loop.
 
@@ -441,7 +522,7 @@ Bucket C models still **must pass the validated-only gate**; the gate only check
 
 ---
 
-## 5. Position Sizing — Fixed Fractional
+### 5. Position Sizing — Fixed Fractional
 
 `src/quanthack/risk/sizing.py` (`FixedFractionSizer`)
 
@@ -477,7 +558,7 @@ MAX_LEVERAGE=30
 
 ---
 
-## 6. Execution Layer
+### 6. Execution Layer
 
 `src/quanthack/execution/mt5_client.py`
 
@@ -488,7 +569,7 @@ MAX_LEVERAGE=30
 
 ---
 
-## 7. Round-End Feedback (reports only — no parameter tuning)
+### 7. Round-End Feedback (reports only — no parameter tuning)
 
 Triggered at Ctrl+C or at the 10 PM daily round rollover:
 
@@ -509,7 +590,7 @@ After validation, `run_validation.py` can also emit an optional **pre-live brief
 
 ---
 
-## 8. Circuit Breaker
+### 8. Circuit Breaker
 
 `src/quanthack/risk/circuit_breaker.py`
 
@@ -517,9 +598,9 @@ If equity drops below `STARTING_EQUITY - MAX_DRAWDOWN_USD` ($1 M − $100 K = $9
 
 ---
 
-## 9. How to Run
+### 9. How to Run
 
-### Ops UI (Windows — recommended entry point)
+#### Ops UI (Windows — recommended entry point)
 
 Same machine as MT5. Opens the Tkinter ops console (see top of this README):
 
@@ -531,7 +612,7 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_ops_agent.py
 
 Use the console for Hunger Games validation (local or Northflank shards via `run_all_validation.py`), live `--demo` / live, emergency close-all, and daily report PDF. **Do not** run `run_ops_agent.py` on Northflank — no display server and no MT5 there.
 
-### Local (Windows + MT5)
+#### Local (Windows + MT5)
 
 ```powershell
 # 0. Pre-flight (no API/token cost; verifies every layer)
@@ -551,7 +632,7 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 .\.venv\Scripts\python.exe scripts/run_live.py --demo
 ```
 
-### Northflank validation (then live locally)
+#### Northflank validation (then live locally)
 
 1. Import history on PC (step 1a above).
 2. Follow [§2b — Validation on Northflank](#2b-validation-on-northflank): `upload-help` → four shard jobs → `validate-merge`.
@@ -563,7 +644,7 @@ $env:PYTHONUTF8=1; .\.venv\Scripts\python.exe scripts/run_validation.py --days 0
 .\.venv\Scripts\python.exe scripts/run_live.py
 ```
 
-### Other local commands
+#### Other local commands
 
 ```powershell
 # 3. Single cycle, then exit
@@ -585,7 +666,7 @@ Set `LIVE_TRADING=true` in `.env` for real orders; use `--demo` to force dry-run
 
 ---
 
-## 10. Instruments in Scope
+### 10. Instruments in Scope
 
 ```
 FX (7):     EURUSD  GBPUSD  USDJPY  USDCHF  AUDUSD  USDCAD  EURGBP
@@ -598,7 +679,7 @@ Defined in `config/instruments.yaml`; MT5 names mapped in `MT5Client._build_symb
 
 ---
 
-## 11. Project Structure
+### 11. Project Structure
 
 ```
 quant-hack-mp/
@@ -657,10 +738,14 @@ quant-hack-mp/
 
 ---
 
-## 12. Honest Caveats
+### 12. Honest Caveats
 
 - **Most symbols will not validate, and that is the point.** The system is designed to refuse to trade noise. If nothing passes, the honest answer is to stand aside, not to lower the bar.
 - **Validation needs enough history.** Walk-forward needs `train + 2 × step` bars inside the trimmed history window. Defaults: EMA on **3yr**, VG on **5yr** trailing M15 (`--ema-history-years` / `--vg-history-years`). If a symbol fails with `insufficient_data`, import more parquet or lower `--train`/`--step` (see §3).
 - **15-min bars were not validated in the source Time-Geometric paper** (Gregnanin et al., 2026 used their own horizons). The EMA and VG-Regime rules are adapted to M15 and gated by MCPT profitability, not forecast R².
 - **No LLM in the trading loop.** Orders come only from validated EMA or VG-Regime params in `params.json`. Claude and Nemotron are **offline reporters** (round summary + typed strategy/pre-live/daily briefings). They do not pick symbols, λ, window, or lot size.
 - **Re-run validation as history grows.** A symbol that fails on two weeks of data may pass on six months. Re-run `run_validation.py` regularly.
+
+## License
+
+No license file is present in this repository. Add one if you want others to use the code.
